@@ -1,0 +1,676 @@
+#!/usr/bin/env python3
+"""
+Best-route finder for legendary-quality items via a craft -> recycle quality loop.
+
+Usage:
+    python3 quality_tool.py <item-name> [options]
+
+Examples:
+    python3 quality_tool.py tungsten-plate
+    python3 quality_tool.py tungsten-plate --chain
+    python3 quality_tool.py quantum-processor
+    python3 quality_tool.py holmium-plate --prod-effect 0.10   (non-legendary productivity modules)
+
+Two different loop SHAPES are checked for every item, because they answer two
+different questions:
+
+  - "self" loop: use the item's OWN recipe as the craft step. Only valid when
+    recycling the item returns ITS OWN INGREDIENTS (not itself) -- otherwise
+    it's a dead-end single-roll decay loop and is reported but scored poorly.
+    Here the item itself is the thing you want to keep, so once it reaches
+    legendary it is NOT recycled further (recycle_top=False).
+  - "ingredient" loop: find a recipe that consumes the item directly (e.g.
+    turbo-underground-belt consumes tungsten-plate) and recycle THAT, even at
+    legendary tier, specifically to extract the legendary ingredient back out
+    (recycle_top=True). This is for items (like tungsten-plate, holmium-plate)
+    whose own recipe can't usefully be looped, but that are an ingredient of
+    something else that can.
+
+Which one wins depends entirely on whether the item's own recipe allows
+productivity modules and whatever consumes it doesn't (classic example:
+quantum-processor's own recipe allows productivity; everything that consumes
+it -- railgun, fusion-reactor, etc -- does not, so the self loop wins big).
+
+Also reports, per candidate: modules needed, a rough "complexity" score
+(number of distinct quality-sorted production stages -- each one is a line in
+a flowchart you have to sort five quality tiers through), and a best-guess
+planet/surface tag from the ingredients involved (heuristic, not authoritative
+-- machines themselves aren't planet-locked, only some raw resources are, so
+cross-planet tags are a logistics heads-up, not a hard blocker).
+
+Ranks everything with a composite score (see SCORE FORMULA below); the raw
+weights are guesses to be tuned against your own judgement later, not
+balanced numbers -- see --w-* flags.
+
+Needs recipes_list.json and data-raw-dump.json in the same folder (live dumps
+from your own game, not wiki numbers).
+"""
+import json
+import sys
+import os
+import argparse
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+SKIP = 0.1
+TOP = 5
+
+RESEARCH_RECIPES = {
+    "processing-unit": "capped",
+    "scrap-recycling": "uncapped",
+    "steel-plate": "capped",
+    "casting-steel": "capped",
+    "low-density-structure": "capped",
+    "casting-low-density-structure": "capped",
+    "plastic-bar": "capped",
+    "bioplastic": "capped",
+    "rocket-fuel": "capped",
+    "rocket-fuel-from-jelly": "capped",
+    "ammonia-rocket-fuel": "capped",
+    "rocket-part": "capped",
+}
+PROD_CAP = 3.0  # +300%
+
+# Heuristic only, and split on purpose: machines themselves aren't planet-locked, so a
+# SOLID ingredient sourced from another planet is just an import (ship it in, no big deal).
+# A FLUID ingredient sourced from another planet is different -- fluids need to be barreled
+# to ship, which is extra infrastructure but still possible EXCEPT for a few fluids that
+# can't be barreled at all (molten metal, magma) -- those force a true single-planet host
+# with no Space Platform fallback. HOST_FLUID_SIGNATURES: sig -> (planet, barrelable).
+# Barrelable flags are authoritative, not guessed: checked recipes_list.json for every
+# recipe with subgroup fill-barrel/empty-barrel. The complete list of fluids with a
+# barrel recipe is exactly: water, sulfuric-acid, crude-oil, heavy-oil, light-oil,
+# petroleum-gas, lubricant, fluoroketone-cold, fluoroketone-hot. Nothing else -- in
+# particular ammonia, lithium-brine, fluorine and holmium-solution have NO barrel
+# recipe at all, so they cannot ship cross-planet in any form.
+HOST_FLUID_SIGNATURES = {
+    "fluoroketone": ("Aquilo", True),   # hot and cold variants both treated as the same liquid
+    "ammonia": ("Aquilo", False),
+    "lithium-brine": ("Aquilo", False),
+    "fluorine": ("Aquilo", False),
+    "molten-iron": ("Vulcanus", False),
+    "molten-copper": ("Vulcanus", False),
+    "lava": ("Vulcanus", False),
+    "magma": ("Vulcanus", False),
+    "holmium-solution": ("Fulgora", False),
+}
+# Deliberately NOT host-forcing because they're available in more than one place (per the
+# user): sulfuric-acid (free on Vulcanus, but craftable anywhere), water (free on Nauvis/Gleba),
+# heavy-oil (free on Fulgora, also from oil processing elsewhere).
+IMPORT_ITEM_SIGNATURES = {
+    "tungsten": "Vulcanus", "calcite": "Vulcanus",
+    "holmium": "Fulgora", "scrap": "Fulgora",
+    "lithium": "Aquilo",
+    "bioflux": "Gleba", "yumako": "Gleba", "jelly": "Gleba", "spoilage": "Gleba", "nutrients": "Gleba",
+    "carbon-fiber": "Gleba",  # one level deeper: carbon-fiber's own recipe needs yumako-mash
+    "uranium-ore": "Nauvis",
+    "pentapod-egg": "Gleba", "iron-bacteria": "Gleba", "copper-bacteria": "Gleba",
+    "biter-egg": "Nauvis",
+}
+# Deliberately NOT tagged because the user says they're multi-sourced (available via an
+# alternate recipe on more than one planet, so not a real import constraint): coal
+# (Nauvis+Vulcanus), iron-ore/copper-ore (Nauvis, +Gleba iron-bacteria/Vulcanus molten
+# metal/Fulgora scrap as alternatives), stone (Nauvis+Gleba).
+# Asteroid chunks (space-platform-only) deliberately excluded from imports too: the user's
+# guidance is to treat them as platform fuel/ammo, not as bulk production inputs (except
+# the promethium chunk) -- a recipe candidate consuming them is a planning red flag, not
+# something to resolve by picking a "host planet."
+
+# NOTE: this is a one-ingredient-level-deep scan, not a recursive supply-chain trace.
+# Intermediate items whose OWN recipe needs a planet-exclusive ingredient (like carbon-fiber
+# needing yumako-mash) only get caught if they're listed here explicitly -- there will be
+# other gaps like this one for items not yet added above. Flag more if you spot them.
+# Rough guesses, confirmed only for Aquilo and Space Platform (from the user) -- the rest
+# default to 1.0 (no penalty) pending real numbers; correct these if you know better.
+HOST_SIZE_PENALTY = {
+    "Aquilo": 3.0,          # heating mechanic -> builds run 2-3x larger
+    "Space Platform": 1.2,  # slightly harder to scale arbitrarily large than a planet
+}
+
+
+def transition(q, top=TOP, skip=SKIP):
+    M = np.zeros((top, top))
+    for s in range(1, top + 1):
+        for t in range(s, top + 1):
+            if s == top:
+                M[s - 1, t - 1] = 1.0
+            elif t == s:
+                M[s - 1, t - 1] = 1 - q
+            elif t < top:
+                M[s - 1, t - 1] = q * (1 - skip) * skip ** (t - s - 1)
+            else:
+                M[s - 1, t - 1] = q * skip ** (top - 1 - s)
+    return M
+
+
+def solve(crafts_normal, out_per_craft, ret_per_item, q_craft, q_rec, top=TOP, iters=5000,
+          recycle_top=True, detail=False):
+    """Single external feed at tier 1 (normal).
+    recycle_top=True:  target is an INGREDIENT, extracted by recycling every tier incl. legendary.
+    recycle_top=False: target is the crafted ITEM itself; once legendary it is kept, not recycled.
+    Returns (external_input, legendary_output) where legendary_output means:
+      recycle_top=True  -> ingredient sets recovered at legendary tier (via recycling)
+      recycle_top=False -> legendary ITEMS produced directly by crafting (kept)
+    detail=True also returns (c, S, R) -- c: craft batches/s per tier, S: items crafted/s
+    per tier, R: items sent to the recycler/s per tier -- for machine-count calculations.
+    """
+    Pl, Rc = transition(q_craft, top), transition(q_rec, top)
+    c = np.zeros(top)
+    c[0] = crafts_normal
+    for _ in range(iters):
+        S = out_per_craft * (c @ Pl)
+        R = S.copy()
+        if not recycle_top:
+            R[top - 1] = 0.0
+        I = ret_per_item * (R @ Rc)
+        new = I.copy()
+        new[0] = crafts_normal
+        # feed_top: when recycle_top=True the target IS the extracted ingredient, so a
+        # legendary-tier ingredient-set recovered via recycling has already achieved the
+        # goal -- don't re-feed it into crafting. When recycle_top=False the target is the
+        # crafted ITEM itself, so any legendary-tier ingredient-set recovered via recycling
+        # (the recycler's own quality roll can jump a lower-tier item straight to legendary
+        # material) must be fed back for one more (guaranteed, since tier-5 craft is
+        # deterministic) craft pass to actually become a kept legendary item.
+        if recycle_top:
+            new[top - 1] = 0.0
+        if np.allclose(new, c, atol=1e-12, rtol=1e-10):
+            c = new
+            break
+        c = new
+    S = out_per_craft * (c @ Pl)
+    R = S.copy()
+    if not recycle_top:
+        R[top - 1] = 0.0
+    I = ret_per_item * (R @ Rc)
+    ext_in = crafts_normal - I[0]
+    if recycle_top:
+        legendary = I[top - 1]
+    else:
+        legendary = S[top - 1]  # items crafted straight into legendary, kept
+    if detail:
+        return ext_in, legendary, c, S, R
+    return ext_in, legendary
+
+
+def solve_self_decay(p, q_craft, q_rec, top=TOP, iters=5000):
+    """Degenerate 'self' loop where recycling the item returns the SAME item type
+    (not its ingredients) -- one craft quality roll, then repeated recycle-only
+    passes (no re-crafting possible). Returns (external_input=1, legendary_output)."""
+    Pl, Rc = transition(q_craft, top), transition(q_rec, top)
+    x0 = np.zeros(top)
+    x0[0] = 1.0
+    f = (1.0 + p) * (x0 @ Pl)
+    legendary = f[top - 1]
+    f = f.copy()
+    f[top - 1] = 0.0
+    for _ in range(iters):
+        if f.sum() < 1e-18:
+            break
+        new = 0.25 * (f @ Rc)
+        legendary += new[top - 1]
+        f = new.copy()
+        f[top - 1] = 0.0
+    return 1.0, legendary
+
+
+def solve_multifeed(feed_batches, out_per_craft, ret_sets_per_item, q_craft, q_rec, top=TOP, iters=5000):
+    Pl, Rc = transition(q_craft, top), transition(q_rec, top)
+    feed_batches = np.array(feed_batches, dtype=float)
+    base = feed_batches.copy()
+    base[top - 1] = 0.0
+    c = base.copy()
+    for _ in range(iters):
+        S = out_per_craft * (c @ Pl)
+        I = ret_sets_per_item * (S @ Rc)
+        new = base + I
+        new[top - 1] = 0.0
+        if np.allclose(new, c, atol=1e-12, rtol=1e-10):
+            c = new
+            break
+        c = new
+    S = out_per_craft * (c @ Pl)
+    I = ret_sets_per_item * (S @ Rc)
+    return I[top - 1]
+
+
+def load_data():
+    with open(os.path.join(HERE, "recipes_list.json")) as f:
+        recipes = json.load(f)
+    with open(os.path.join(HERE, "data-raw-dump.json")) as f:
+        raw = json.load(f)
+    return recipes, raw
+
+
+def build_machine_index(raw):
+    machines = []
+    for kind in ("assembling-machine", "furnace"):
+        for name, e in raw.get(kind, {}).items():
+            slots = e.get("module_slots")
+            if not slots:
+                continue
+            cats = e.get("crafting_categories", [])
+            base_prod = (e.get("effect_receiver") or {}).get("base_effect", {}).get("productivity", 0.0) or 0.0
+            allows_prod = "productivity" in (e.get("allowed_effects") or [])
+            energy = e.get("energy_usage") or e.get("max_energy_usage")
+            speed = e.get("crafting_speed") or 1.0
+            machines.append(dict(name=name, slots=slots, categories=set(cats),
+                                  base_prod=base_prod, allows_prod_modules=allows_prod, energy=energy,
+                                  speed=speed))
+    return machines
+
+
+def build_mining_index(raw):
+    drills = []
+    for name, e in raw.get("mining-drill", {}).items():
+        slots = e.get("module_slots")
+        if not slots:
+            continue
+        drills.append(dict(name=name, slots=slots, resource_categories=set(e.get("resource_categories", []))))
+    return drills
+
+
+def build_resource_index(raw):
+    res = {}
+    for name, e in raw.get("resource", {}).items():
+        minable = e.get("minable") or {}
+        results = minable.get("results")
+        if results:
+            names = {r["name"] for r in results}
+        elif minable.get("result"):
+            names = {minable["result"]}
+        else:
+            names = set()
+        cat = e.get("category", "basic-solid")
+        res[name] = dict(produces=names, category=cat)
+    return res
+
+
+def pick_machine(category, machines, exclude_recycling=True):
+    cat = category or "crafting"
+    candidates = [m for m in machines if cat in m["categories"] and (not exclude_recycling or "recycling" not in m["name"])]
+    if not candidates:
+        return None
+    candidates.sort(key=lambda m: (m["base_prod"], m["slots"]), reverse=True)
+    return candidates[0]
+
+
+def best_split(machine, recipe_allows_prod, q_eff, p_eff):
+    slots = machine["slots"]
+    prod_options = range(slots + 1) if (machine["allows_prod_modules"] and recipe_allows_prod) else [0]
+    for n_prod in prod_options:
+        n_qual = slots - n_prod
+        p = machine["base_prod"] + n_prod * p_eff
+        q = n_qual * q_eff
+        yield n_qual, n_prod, p, q
+
+
+def research_bonus(recipe_name, args):
+    label = RESEARCH_RECIPES.get(recipe_name)
+    if label is None:
+        return 0.0, False
+    if label == "uncapped":
+        return args.scrap_research / 100.0, True
+    return args.research / 100.0, False
+
+
+def apply_cap(p, extra, uncapped):
+    total = p + extra
+    if uncapped:
+        return total
+    return min(total, PROD_CAP)
+
+
+def guess_hosts_and_imports(ing_items):
+    """ing_items: the raw ingredient list (with 'type' and 'name') of ONE recipe.
+    Returns (host_options, import_planets):
+      host_options   -- list of (location, size_penalty) this loop could be physically built at.
+                         Forced by any planet-exclusive FLUID ingredient. A 'Space Platform'
+                         alternative is offered only if every forcing fluid can be barreled
+                         (molten metal/magma can't be barreled at all, so those force a true
+                         single-planet host with no platform fallback).
+      import_planets -- set of planets whose SOLID ingredients need to be shipped in
+                         (excluded if that planet is also the chosen host, since it's local then).
+    """
+    fluid_hosts = set()
+    all_barrelable = True
+    for i in ing_items:
+        if i.get("type") != "fluid":
+            continue
+        for sig, (planet, barrelable) in HOST_FLUID_SIGNATURES.items():
+            if sig in i["name"]:
+                fluid_hosts.add(planet)
+                all_barrelable = all_barrelable and barrelable
+
+    import_planets = set()
+    for i in ing_items:
+        if i.get("type") != "item":
+            continue
+        for sig, planet in IMPORT_ITEM_SIGNATURES.items():
+            if sig in i["name"]:
+                import_planets.add(planet)
+
+    if not fluid_hosts:
+        return [("any planet (no fluid lock)", 1.0)], import_planets
+    if len(fluid_hosts) > 1:
+        # conflicting fluids from different planets in one recipe -- flag, don't guess further
+        return [(" + ".join(sorted(fluid_hosts)) + " (multiple fluid locks!)", 1.0)], import_planets
+    host_planet = next(iter(fluid_hosts))
+    options = [(host_planet, HOST_SIZE_PENALTY.get(host_planet, 1.0))]
+    if all_barrelable:
+        options.append(("Space Platform", HOST_SIZE_PENALTY.get("Space Platform", 1.0)))
+    return options, import_planets
+
+
+def find_ingredient_candidates(item, recipes):
+    by_name = {r["name"]: r for r in recipes}
+    out = []
+    for r in recipes:
+        ing_items = r.get("ingredients", [])
+        ing_names = {i["name"] for i in ing_items if i.get("type") == "item"}
+        if item not in ing_names:
+            continue
+        rec_name = r["name"] + "-recycling"
+        rec = by_name.get(rec_name)
+        if not rec:
+            continue
+        res_names = {x["name"] for x in rec.get("results", [])}
+        if item not in res_names:
+            continue
+        if r["name"] == item:
+            continue
+        w_in = sum(i["amount"] for i in ing_items if i["name"] == item)
+        n_out = sum(x["amount"] for x in r["results"] if x["name"] == r["name"])
+        allow_prod = bool(r.get("allow_productivity"))
+        host_options, imports = guess_hosts_and_imports(ing_items)
+        craft_time = r.get("energy_required") or 0.5
+        recycle_time = rec.get("energy_required") or 0.5
+        out.append(dict(mode="ingredient", name=r["name"], category=r.get("category"), w_in=w_in,
+                         n_out=n_out, allow_prod=allow_prod, host_options=host_options, imports=imports,
+                         craft_time=craft_time, recycle_time=recycle_time))
+    return out
+
+
+def find_self_candidate(item, recipes):
+    by_name = {r["name"]: r for r in recipes}
+    r = by_name.get(item)
+    if r is None:
+        return None
+    rec = by_name.get(item + "-recycling")
+    if rec is None:
+        return None
+    ing_items = r.get("ingredients", [])
+    ing_names = {i["name"] for i in ing_items if i.get("type") == "item"}
+    res_names = {x["name"] for x in rec.get("results", [])}
+    returns_ingredients = bool(res_names & ing_names) and item not in res_names
+    returns_self = item in res_names
+    n_out = sum(x["amount"] for x in r["results"] if x["name"] == item)
+    allow_prod = bool(r.get("allow_productivity"))
+    host_options, imports = guess_hosts_and_imports(ing_items)
+    craft_time = r.get("energy_required") or 0.5
+    recycle_time = rec.get("energy_required") or 0.5
+    return dict(mode="self", name=r["name"], category=r.get("category"), n_out=n_out,
+                allow_prod=allow_prod, host_options=host_options, imports=imports,
+                returns_ingredients=returns_ingredients, returns_self=returns_self,
+                craft_time=craft_time, recycle_time=recycle_time)
+
+
+def find_base_recipe(item, recipes):
+    for r in recipes:
+        if r["name"] == item:
+            return r
+    return None
+
+
+# Beacon assumption (per user): for the SIZE estimate, always assume 8 beacons touch a
+# machine when beacons are used at all -- not a swept optimum, just the fixed planning
+# number. Only applied to machines with 0 quality modules (an all-productivity craft
+# stage), since speed modules in beacons would cut into any quality chance otherwise.
+BEACON_COUNT_ASSUMED = 8
+BEACON_DIST_EFFECTIVITY = 2.5   # legendary beacon
+BEACON_MODULE_SUM = 2 * 1.25    # 2 legendary speed-module-3, +125% each
+BEACON_SPEED_BONUS = BEACON_DIST_EFFECTIVITY * (BEACON_COUNT_ASSUMED ** 0.5) * BEACON_MODULE_SUM
+
+# Size estimate (per user, deliberately NOT a real layout solver -- "if we want to do
+# better than an estimation, we need to actually build and test the factory"):
+# category -> (h, v_base). v_base already includes a +3 tile allowance for input/output
+# infrastructure around the building footprint.
+SIZE_CATEGORIES = {
+    "electromagnetic-plant": (4, 4 + 3),
+    "foundry": (5, 5 + 3), "cryogenic-plant": (5, 5 + 3), "oil-refinery": (5, 5 + 3),
+    "assembling-machine-3": (3, 3 + 3), "biochamber": (3, 3 + 3), "chemical-plant": (3, 3 + 3),
+}
+RECYCLER_H, RECYCLER_V = 2, 4 + 3
+
+
+def beacon_v_addition(h, beacons):
+    if beacons == 0:
+        return 0.0
+    if beacons == 1 and h != 5:   # a single beacon is usually "free" next to a 5-wide building
+        return 1.0
+    if beacons <= 4:
+        return 1.0 + 0.75
+    return 1.0 + 1.5   # beacons <= 8 (this tool never assumes more)
+
+
+def estimate_size(machine_name, count, beacons):
+    h, v = SIZE_CATEGORIES.get(machine_name, (3, 3 + 3))  # unknown machine -> assume 3-wide
+    v += beacon_v_addition(h, beacons)
+    return count * v * h
+
+
+def recycler_size(count):
+    return count * RECYCLER_V * RECYCLER_H
+
+
+# Aquilo's own mechanics (heating etc.) make tight beacon packing impractical there,
+# independent of the general 8-beacon planning number used everywhere else.
+AQUILO_BEACON_CAP = {"cryogenic-plant": 6, "electromagnetic-plant": 2}
+
+
+def beacon_speed_bonus(n):
+    if n <= 0:
+        return 0.0
+    return BEACON_DIST_EFFECTIVITY * (n ** 0.5) * BEACON_MODULE_SUM
+
+
+def modules_for_target_rate(c_arr, S_arr, R_arr, w_in, machine_name, machine_speed, craft_time,
+                             n_qual, n_prod, recycler_speed, recycle_time, recycler_slots,
+                             legendary_real_rate, target_rate=60.0, max_beacons=BEACON_COUNT_ASSUMED):
+    """Machine/module counts and a rough size estimate, scaled to a TARGET LEGENDARY OUTPUT
+    RATE (items/s), not raw slot counts per machine. Module speed maluses only
+    (-5%/quality, -15%/productivity) for the base speed -- no legendary-building speed
+    bonus, since that multiplies every candidate equally and cancels out of the RELATIVE
+    ranking; beacons (only for n_qual==0, see BEACON_* above) DO get applied, since
+    that's the one case this tool models deliberately. max_beacons lets a host (e.g.
+    Aquilo) cap how many beacons are assumed to reach one machine."""
+    if legendary_real_rate <= 0:
+        return None
+    scale = target_rate / legendary_real_rate
+    craft_speed = machine_speed * max(0.0, 1 - n_qual * 0.05 - n_prod * 0.15)
+    beacons = min(BEACON_COUNT_ASSUMED, max_beacons) if (n_qual == 0 and n_prod > 0) else 0
+    if beacons:
+        craft_speed *= (1 + beacon_speed_bonus(beacons))
+    max_crafts_per_sec = craft_speed / craft_time
+    craft_machines = (c_arr.sum() * scale) / max_crafts_per_sec
+    recycle_speed = recycler_speed * max(0.0, 1 - recycler_slots * 0.05)
+    max_recycled_per_sec = recycle_speed / recycle_time
+    recycle_machines = (R_arr.sum() * scale) / max_recycled_per_sec
+    modules_needed = craft_machines * (n_qual + n_prod) + recycle_machines * recycler_slots
+    size = estimate_size(machine_name, craft_machines, beacons) + recycler_size(recycle_machines)
+    return modules_needed, size
+
+
+def evaluate_candidate(c, machines, recycler, q_rec, args):
+    machine = pick_machine(c["category"], machines)
+    if machine is None:
+        return None
+    research_extra, uncapped = research_bonus(c["name"], args)
+
+    best = None
+    for n_qual, n_prod, p_raw, q_craft in best_split(machine, c["allow_prod"], args.quality_effect, args.prod_effect):
+        p_total = apply_cap(p_raw, research_extra, uncapped) if research_extra else p_raw
+        n_out = c["n_out"]
+        w_in = c.get("w_in", 1.0)
+
+        if c["mode"] == "ingredient":
+            out_per_craft = n_out * (1 + p_total)
+            ret_per_item = 0.25 / n_out
+            ext_in, leg, c_arr, S_arr, R_arr = solve(1.0, out_per_craft, ret_per_item, q_craft, q_rec,
+                                                      recycle_top=True, detail=True)
+            legendary_real_rate = leg * w_in
+        elif c["returns_self"]:
+            ext_in, leg = solve_self_decay(p_total, q_craft, q_rec)
+            c_arr = S_arr = R_arr = None
+            legendary_real_rate = leg
+        else:
+            out_per_craft = n_out * (1 + p_total)
+            ret_per_item = 0.25 / n_out
+            ext_in, leg, c_arr, S_arr, R_arr = solve(1.0, out_per_craft, ret_per_item, q_craft, q_rec,
+                                                      recycle_top=False, detail=True)
+            legendary_real_rate = leg
+
+        if leg <= 0:
+            continue
+        ratio = ext_in / leg
+        if best is None or ratio < best[0]:
+            best = (ratio, machine["name"], n_qual, n_prod, p_total, q_craft,
+                     c_arr, S_arr, R_arr, w_in, legendary_real_rate)
+
+    if best is None:
+        return None
+    ratio, mach, nq, npth, p_, q_, c_arr, S_arr, R_arr, w_in, legendary_real_rate = best
+    rows = []
+    for host, size_penalty in c["host_options"]:
+        imports = set(c["imports"])
+        if host in imports:
+            imports.discard(host)  # local, not an import, if that's where you're building
+
+        max_beacons = AQUILO_BEACON_CAP.get(mach, BEACON_COUNT_ASSUMED) if host == "Aquilo" else BEACON_COUNT_ASSUMED
+        if c_arr is not None:
+            result = modules_for_target_rate(
+                c_arr, S_arr, R_arr, w_in, mach, machine["speed"], c["craft_time"],
+                nq, npth, recycler["speed"], c["recycle_time"], recycler["slots"],
+                legendary_real_rate, max_beacons=max_beacons)
+            if result is None:
+                continue
+            modules_needed, size = result
+        else:
+            modules_needed = nq + npth + recycler["slots"]  # fallback: degenerate decay loop
+            size = estimate_size(mach, 1, 0) + recycler_size(1)  # rough, rarely the winner
+
+        rows.append(dict(ratio=ratio, machine=mach, n_qual=nq, n_prod=npth, p=p_, q=q_,
+                          modules_needed=modules_needed, size=size, host=host, size_penalty=size_penalty,
+                          imports=imports, mode=c["mode"], name=c["name"], complexity=1))
+    return rows
+
+
+SCORE_HELP = """
+Composite score (lower is better), weights are placeholders for you to tune:
+
+    effective_size = size * host_size_penalty    (Aquilo 3x, Space Platform 1.2x, else 1x)
+
+    score = w_ratio       * (ratio / best_ratio)
+          + w_modules     * modules_needed
+          + w_complexity  * complexity ** complexity_exponent
+          + w_space       * effective_size
+          + w_power       * power_consumption      (rough placeholder, not modeled yet)
+
+ratio/modules_needed/size are computed per candidate+host at a 60-items/s target rate
+(see modules_for_target_rate / estimate_size). size is a planning estimate, not a real
+layout solver -- it assumes a fixed 8-beacon-touches-a-machine planning number for any
+all-productivity (0 quality module) craft stage, and a fixed footprint+infrastructure
+tile allowance per machine type ("if we want to do better than an estimation, we need to
+actually build and test the factory -- too many factors"). power_consumption is not
+modeled at all yet. Tune the --w-* flags against your own judgement call on which
+solution "feels" right; a later version could do this by letting you vote on proposed
+solutions and fitting the weights to match.
+"""
+
+
+def main():
+    p = argparse.ArgumentParser(description="Find the best legendary-quality upcycling loop for an item.",
+                                 epilog=SCORE_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("item")
+    p.add_argument("--chain", action="store_true")
+    p.add_argument("--quality-effect", type=float, default=0.0625)
+    p.add_argument("--prod-effect", type=float, default=0.25)
+    p.add_argument("--research", type=float, default=300.0)
+    p.add_argument("--scrap-research", type=float, default=300.0)
+    p.add_argument("--w-ratio", type=float, default=1.0)
+    p.add_argument("--w-modules", type=float, default=0.0005)
+    p.add_argument("--w-complexity", type=float, default=0.1)
+    p.add_argument("--complexity-exponent", type=float, default=2.0)
+    p.add_argument("--w-power", type=float, default=0.0)
+    p.add_argument("--w-space", type=float, default=0.0002)
+    args = p.parse_args()
+
+    recipes, raw = load_data()
+    machines = build_machine_index(raw)
+    drills = build_mining_index(raw)
+    resources = build_resource_index(raw)
+    recycler = next(m for m in machines if m["name"] == "recycler")
+    q_rec = recycler["slots"] * args.quality_effect
+
+    raw_candidates = find_ingredient_candidates(args.item, recipes)
+    self_c = find_self_candidate(args.item, recipes)
+    if self_c is not None:
+        raw_candidates.append(self_c)
+
+    if not raw_candidates:
+        print(f"No craft+recycle loop found for '{args.item}'.")
+        sys.exit(0)
+
+    results = []
+    for c in raw_candidates:
+        if c["mode"] == "self" and not c["returns_ingredients"] and not c["returns_self"]:
+            continue  # no recycling path at all, skip
+        rows = evaluate_candidate(c, machines, recycler, q_rec, args)
+        if rows is None:
+            continue
+        results.extend(rows)
+
+    if not results:
+        print(f"No viable loop found for '{args.item}'.")
+        sys.exit(0)
+
+    best_ratio = min(r["ratio"] for r in results)
+    for r in results:
+        r["effective_size"] = r["size"] * r["size_penalty"]
+        r["score"] = (args.w_ratio * (r["ratio"] / best_ratio)
+                      + args.w_modules * r["modules_needed"]
+                      + args.w_complexity * (r["complexity"] ** args.complexity_exponent)
+                      + args.w_space * r["effective_size"])
+    results.sort(key=lambda r: r["score"])
+
+    min_modules = min(r["modules_needed"] for r in results)
+    min_size = min(r["effective_size"] for r in results)
+
+    print(f"Best routes to legendary '{args.item}' (recycler: {recycler['slots']} quality modules, q_rec={q_rec:.4f}):\n")
+    print(f"{'recipe':<22} {'mode':<10} {'machine':<18} {'Q/P':<8} {'ratio':>8} {'vs best':>8} "
+          f"{'mods@60/s':>9} {'tiles@60/s':>10} {'host':<16} {'pen':>4} {'imports':<18} {'score':>8}")
+    for r in results:
+        vs_best = f"{r['ratio']/best_ratio*100:.0f}%"
+        imports = ",".join(sorted(r["imports"])) if r["imports"] else "-"
+        tags = []
+        if r is results[0]:
+            tags.append("BEST SCORE")
+        if r["ratio"] == best_ratio:
+            tags.append("BEST RESOURCE")
+        if r["modules_needed"] == min_modules:
+            tags.append("FEWEST MODULES")
+        if r["effective_size"] == min_size:
+            tags.append("SMALLEST")
+        name_mode = f"{r['name']}"
+        qp_str = f"{r['n_qual']}Q{r['n_prod']}P"
+        print(f"{name_mode:<22} {r['mode']:<10} {r['machine']:<18} {qp_str:<8} "
+              f"{r['ratio']:>8.2f} {vs_best:>8} {r['modules_needed']:>9.1f} {r['effective_size']:>10.0f} "
+              f"{r['host']:<16} {r['size_penalty']:>4.1f} {imports:<18} {r['score']:>8.3f}"
+              + (f"   [{', '.join(tags)}]" if tags else ""))
+
+    print(SCORE_HELP)
+
+
+if __name__ == "__main__":
+    main()

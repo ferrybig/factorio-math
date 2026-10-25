@@ -1,0 +1,140 @@
+# Factorio quality upcycling math
+
+Tools for finding the cheapest craft-and-recycle "quality upcycling" loop to turn a
+normal-quality item into a legendary one in Factorio 2.1 (Space Age), and for estimating
+the machine/beacon/space cost of running it at a target rate.
+
+Everything here is built from a **live dump of your own game's data** (`recipes_list.json`,
+`data-raw-dump.json`), not wiki numbers — recipe times, module slot counts, productivity
+bonuses, crafting speeds, barrel recipes etc. are all read from these files, so the tools
+stay correct across game version changes (e.g. the 2.1 recycling-speed rework) as long as
+the dumps are refreshed.
+
+## Files
+
+- **`quality_tool.py`** — the main tool. Given an item name, finds the best craft+recycle
+  loop(s) to get it to legendary quality, ranks candidates, and estimates machine/module/
+  tile cost at a 60-items/s target rate. See `python3 quality_tool.py --help`.
+- **`beacon_tool.py`** — a small standalone geometry simulator for beacon coverage
+  (row layouts, one-sided layouts, fully-surrounded layouts) used to sanity-check the
+  beacon assumptions `quality_tool.py` uses. Run directly: `python3 beacon_tool.py`.
+- **`qloop.py`** — the original, simpler quality-upcycling matrix solver this project
+  started from (single fixed recipe, hand-edited parameters). Superseded by the general
+  search in `quality_tool.py`, kept for reference/history.
+- **`handoff_legendary_tungsten.md`** — the original handoff note (from an earlier Claude
+  web session) that started this project: the tungsten-plate turbo-underground-belt loop,
+  the quality-upcycling matrix math, and the open questions that `quality_tool.py` was
+  built to answer.
+- **`recipes_list.json`** — a flat list of every recipe prototype from the game, as dumped
+  by the game's own data export. **This is a subset of `data-raw-dump.json`** (it's the
+  same information as `data-raw-dump.json["recipe"]`, just pre-flattened into a plain
+  list) — kept as a separate file because that's the shape `quality_tool.py` was first
+  written against; a future cleanup could regenerate it from `data-raw-dump.json` instead
+  of shipping both, but today both files are actually read at runtime (`load_data()` in
+  `quality_tool.py` opens both), so both are required as-is.
+- **`data-raw-dump.json`** — the full raw game data dump (machines, modules, beacons,
+  resources, technologies, etc). Large (~27MB).
+
+## Usage
+
+```
+python3 quality_tool.py tungsten-plate
+python3 quality_tool.py quantum-processor
+python3 quality_tool.py holmium-plate --prod-effect 0.10   # model non-legendary productivity modules
+python3 quality_tool.py <item> --research 300 --scrap-research 300
+```
+
+Key CLI flags (all have in-code docstrings/comments explaining the reasoning):
+- `--quality-effect` / `--prod-effect` — per-module bonus, default legendary tier
+  (6.25% quality, 25% productivity).
+- `--research` / `--scrap-research` — late-game infinite-research productivity bonus for
+  recipes that have one (processing-unit, plastic-bar, low-density-structure, rocket-fuel,
+  steel-plate, rocket-part are capped at +300% combined with modules; scrap-recycling is
+  not capped).
+- `--w-ratio` / `--w-modules` / `--w-complexity` / `--w-space` / `--w-power` — composite
+  score weights; see the printed `SCORE_HELP` block for the formula. These are
+  deliberately rough placeholders to tune against your own judgement, not balanced
+  constants.
+
+## What the tool actually computes
+
+For a target item, it looks for two different loop *shapes*, because they answer two
+different questions:
+
+- **"self" loop** — use the item's own recipe as the craft step, valid only when
+  recycling the item returns its own ingredients (not itself, which would be a dead-end
+  single-roll decay loop — checked automatically from the data). The item itself is the
+  thing you want to keep, so once it reaches legendary it's *not* recycled further.
+- **"ingredient" loop** — find a recipe that consumes the item directly (e.g.
+  turbo-underground-belt consumes tungsten-plate), and recycle *that*, even at legendary
+  tier, specifically to extract the legendary ingredient back out.
+
+Which one wins depends on whether the item's own recipe allows productivity modules and
+whatever consumes it doesn't (e.g. quantum-processor's own recipe allows productivity;
+everything that consumes it — railgun, fusion-reactor, etc — does not, so the self loop
+wins by a wide margin there).
+
+For every candidate it also reports:
+- **ratio** — normal-quality input needed per legendary output. This is the one number
+  that's independent of recipe batch sizes, craft times, and machine choice (only built-in
+  productivity + quality module chance matter) — proven and cross-checked repeatedly
+  during this project's development.
+- **mods@60/s** / **tiles@60/s** — real machine/module/space cost at a 60-items/s target
+  output rate, accounting for actual craft times (so a slow recipe like artillery-shell
+  correctly needs far more machines than a fast one like turbo-transport-belt, which a
+  naive per-machine module count would miss).
+- **host / imports / penalty** — a planet-logistics estimate: which planet(s) the loop's
+  fluid ingredients force it to be built on (or a Space Platform, if every forcing fluid
+  can actually be barreled — checked against the real `fill-barrel`/`empty-barrel` recipes
+  in the data, not guessed), which other planets' solid ingredients need importing, and a
+  rough host size penalty (Aquilo ×3 for its heating mechanic, Space Platform ×1.2,
+  confirmed by the user; everything else defaults to ×1 pending real numbers).
+
+### Known simplifications (by design, not oversights)
+
+- The size/tile estimate is a rough planning number, not a layout solver — "if we want to
+  do better than an estimation, we need to actually build and test the factory, this has
+  too many factors." It assumes a fixed 8-beacon-touches-a-machine planning number for any
+  all-productivity (0 quality module) craft stage (lower on Aquilo: max 6 beacons for a
+  cryogenic plant, max 2 for an electromagnetic plant, because Aquilo's own mechanics make
+  tight beacon packing impractical there), and a fixed footprint+infrastructure tile
+  allowance per machine type.
+- Power consumption is not modeled at all yet (`--w-power` is a no-op placeholder).
+- The planet/import tagging is a one-ingredient-level-deep keyword scan, not a recursive
+  supply-chain trace — intermediate items whose own recipe needs a planet-exclusive
+  ingredient (like carbon-fiber needing Gleba's yumako-mash) only get caught if they're
+  listed explicitly in `IMPORT_ITEM_SIGNATURES`.
+- A recipe that consumes a lot of the target ingredient per craft (e.g. building a new
+  electromagnetic-plant: 150 holmium-plate/craft) needs far fewer machines for the same
+  real throughput than one that consumes little (e.g. supercapacitor: 2 holmium-plate/
+  craft), even with a worse atom-efficiency ratio — a genuine throughput-vs-atom-
+  efficiency trade-off the tool surfaces but doesn't resolve for you; which one actually
+  matters depends on what you're optimizing for.
+- Legendary-building speed bonuses (the ~2.5x crafting-speed multiplier a legendary-
+  quality building gets) are deliberately *not* applied to the mods@60/s or size
+  estimates, since they'd multiply every candidate equally and cancel out of the relative
+  ranking — this keeps absolute machine counts on the low side but keeps comparisons
+  between candidates correct.
+
+## beacon_tool.py
+
+A separate, smaller script used to sanity-check the beacon assumptions above. Places
+machines and beacons on an integer tile grid using their real collision boxes and the
+beacon's actual 9×9 supply area (beacon footprint 3×3 + `supply_area_distance` 3 tiles on
+each side, matching the wiki's "9×9 square" description exactly), then counts real overlap
+rather than guessing. Covers three layout shapes for 3×3 (assembler/biochamber), 4×4
+(EM plant), and 5×5 (foundry/cryogenic plant) footprints:
+
+- **row layout** — beacon row / gap / machine row / gap / beacon row (both sides).
+- **one-sided layout** — empty row (for belts/inserters) / machines / gap / beacons (one
+  side only) — the practical option when you need routing space.
+- **fully-surrounded layout** — a dedicated ring of beacons around one machine, not
+  shared with neighbors.
+
+Note: this simulation's row-layout numbers don't exactly match in-game-tested results
+(it found 6 beacons covering a 3×3 machine in the best row layout found, not the
+remembered 8) — it doesn't model beacon-row offset/stagger, which real layouts use to
+squeeze out more shared coverage. Trust in-game-confirmed numbers over this simulation for
+exact beacon-sharing counts; it's better for the shape of the trade-off (diminishing
+returns going from 8→12 beacons: +1768%→+2165%, i.e. 50% more beacons for 22% more speed)
+than for nailing the precise optimal integer.
