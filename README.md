@@ -35,6 +35,27 @@ the dumps are refreshed.
 - **`data-raw-dump.json`** — the full raw game data dump (machines, modules, beacons,
   resources, technologies, etc). Large (~27MB).
 
+## Web UI
+
+```
+pip install -r requirements.txt   # numpy + jinja2, if you don't have them already
+python3 -m webapp                 # http://127.0.0.1:8000/  (--host / --port to change)
+```
+
+`/` asks for an item; `/<item>` (e.g. `/tungsten-plate`) shows every loop ranked with bars
+for input, area, power and quality modules, all per legendary item so the bars compare
+loops directly. Pick a loop and enter a target rate to get building counts per quality
+tier, totals, and a flowchart. The planner state is kept in the URL, so links can be shared.
+
+- `webapp/service.py` — model layer: loads the dumps once and caches `quality_tool.analyze()`
+  results in memory and in `.cache/` (one JSON file per item + settings). The cache key
+  includes a hash of `quality_tool.py` and the dumps' size/mtime, so editing the math or
+  refreshing the dumps invalidates it automatically.
+- `webapp/server.py` — controller: routes, settings parsing, bar scaling (standard-library
+  HTTP server). Also serves `/api/<item>.json` with the raw cached analysis.
+- `webapp/templates/`, `webapp/static/` — views; `planner.js` scales the per-unit numbers
+  to the requested rate and building quality in the browser.
+
 ## Usage
 
 ```
@@ -99,7 +120,10 @@ For every candidate it also reports:
   cryogenic plant, max 2 for an electromagnetic plant, because Aquilo's own mechanics make
   tight beacon packing impractical there), and a fixed footprint+infrastructure tile
   allowance per machine type.
-- Power consumption is not modeled at all yet (`--w-power` is a no-op placeholder).
+- Power is a rough electric-only estimate: each machine's base usage, +80% per productivity
+  module, the speed beacons' consumption penalty, and 3 shared beacons per beaconed crafter
+  (`BEACONS_PER_MACHINE`, from `beacon_tool.py`'s row layouts). Burner machines (biochamber)
+  aren't counted. `--w-power` (MW at 60/s) is 0 by default, so it doesn't change the ranking.
 - The planet/import tagging is a one-ingredient-level-deep keyword scan, not a recursive
   supply-chain trace — intermediate items whose own recipe needs a planet-exclusive
   ingredient (like carbon-fiber needing Gleba's yumako-mash) only get caught if they're

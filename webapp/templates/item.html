@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block title %}Legendary {{ item|display }} · Legendary Planner{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<section class="window">
+  <h1 class="window-title">
+    <span>Legendary <span class="q-legendary">{{ item|display }}</span></span>
+    <span class="drag" aria-hidden="true"></span>
+    <form class="title-search" action="/" method="get" role="search">
+      <input class="textfield textfield-small" name="item" list="item-list" placeholder="Other item…"
+             aria-label="Other item" autocomplete="off">
+      {% for k, v in options.items() %}<input type="hidden" name="{{ k }}" value="{{ v|int if k == 'research' else v }}">{% endfor %}
+    </form>
+  </h1>
+
+  <form class="inside-shallow settings" method="get" action="/{{ item }}">
+    <label>Module quality
+      <select class="dropdown" name="modules">
+        {% for t in tiers %}<option value="{{ t }}" {% if t == options.modules %}selected{% endif %}>{{ t|display }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Productivity research
+      <input class="textfield textfield-small" type="number" name="research" min="0" max="10000" step="10"
+             value="{{ options.research|int }}"> %
+    </label>
+    <button class="btn" type="submit">Recalculate</button>
+    <span class="settings-note">Applies to quality &amp; productivity modules in every machine. Results are cached per setting.</span>
+  </form>
+
+  <div class="inside-deep ranking-wrap">
+    <div class="ranking-head" aria-hidden="true">
+      <span>#</span><span>Loop</span>
+      {% for m in metrics %}<span title="{{ m.help }}">{{ m.label }}</span>{% endfor %}
+      <span></span>
+    </div>
+    <ol class="ranking">
+      {% for r in rows %}
+      {% set i = loop.index0 %}
+      <li class="rank-row" data-index="{{ i }}">
+        <span class="rank-no">{{ loop.index }}</span>
+        <div class="rank-loop">
+          <div class="rank-name">
+            {{ r.name|display }}
+            {% if r.mode == "ingredient" %}
+            <span class="badge badge-extract" title="Craft {{ r.name|display }} from {{ item|display }} and recycle it, at every quality, to extract legendary {{ item|display }}">extract</span>
+            {% else %}
+            <span class="badge badge-self" title="Craft {{ item|display }} itself and recycle everything below legendary">self loop</span>
+            {% endif %}
+          </div>
+          <div class="rank-meta">
+            {{ r.machine|display }} · {{ r.n_qual }}×Q{% if r.n_prod %} {{ r.n_prod }}×P{% endif %}
+            · {{ r.host }}{% if r.imports %} · imports {{ r.imports|join(", ") }}{% endif %}
+          </div>
+          {% if r.tags %}<div class="rank-tags">{% for t in r.tags %}<span class="tag">{{ t|lower }}</span>{% endfor %}</div>{% endif %}
+        </div>
+        {% for m in metrics %}
+        {% set b = bars[i][m.key] %}
+        <div class="metric" data-label="{{ m.label }}"
+             title="{{ m.label }}: {{ b.value|num if b else 'not modelled' }} {{ m.unit }}{% if b %} ({{ '%.1f'|format(b.factor) }}× the best){% endif %}">
+          {% if b %}
+          {% set tone = "good" if b.factor < 1.05 else ("ok" if b.fill < 0.35 else ("meh" if b.fill < 0.7 else "bad")) %}
+          <div class="bar"><div class="bar-fill tone-{{ tone }}" style="width: {{ '%.1f'|format(b.fill * 100) }}%"></div></div>
+          <div class="bar-label">{% if b.factor < 1.005 %}best{% else %}×{{ b.factor|num }}{% endif %}</div>
+          {% else %}
+          <div class="bar bar-empty"></div><div class="bar-label">n/a</div>
+          {% endif %}
+        </div>
+        {% endfor %}
+        <div class="rank-action">
+          {% if r.per_unit %}<button class="btn btn-small" type="button" data-plan="{{ i }}">Plan</button>{% endif %}
+        </div>
+      </li>
+      {% endfor %}
+    </ol>
+  </div>
+  <p class="note">
+    Bars compare the loops per legendary item: shorter is better, log scale, ×N is how many times the
+    best loop's need. Hover a bar for the number. Area and module counts assume normal-quality buildings
+    and 8 legendary speed beacons on all-productivity crafters.
+  </p>
+</section>
+
+<section class="window" id="planner" hidden>
+  <h2 class="window-title"><span id="plan-title">Build plan</span><span class="drag" aria-hidden="true"></span></h2>
+  <form class="inside-shallow plan-controls" onsubmit="return false">
+    <label>I need
+      <input class="textfield textfield-small" type="number" id="plan-rate" min="0" step="any" value="1">
+    </label>
+    <span>legendary {{ item|display }} per</span>
+    <select class="dropdown" id="plan-per">
+      <option value="s">second</option>
+      <option value="min">minute</option>
+    </select>
+    <label>using
+      <select class="dropdown" id="plan-bq">
+        {% for t in tiers %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
+      </select>
+      buildings
+    </label>
+  </form>
+  <div id="plan-summary" class="plan-cards"></div>
+  <div class="inside-deep flow-wrap"><svg id="plan-flow" role="img" aria-label="Flowchart of the quality loop"></svg></div>
+  <div class="inside-deep table-wrap"><table class="tier-table" id="plan-tiers"></table></div>
+  <p class="note" id="plan-note"></p>
+</section>
+
+<script id="loop-data" type="application/json">{{ {"item": item, "rows": rows, "tiers": tiers, "tierMultiplier": tier_multiplier}|tojson }}</script>
+{% endblock %}
+{% block scripts %}<script src="/static/planner.js"></script>{% endblock %}

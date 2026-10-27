@@ -1,0 +1,159 @@
+"""
+Model layer for the web UI: loads the game dumps once, runs quality_tool.analyze() and
+caches the results (in memory, plus a JSON file per item/options under .cache/ so the
+cache survives restarts).
+
+The disk cache key includes a hash of quality_tool.py and the size/mtime of the data
+dumps, so changing the math or refreshing the dumps invalidates old entries by itself.
+"""
+import difflib
+import hashlib
+import json
+import os
+import threading
+from types import SimpleNamespace
+
+import quality_tool as qt
+
+TIERS = ["normal", "uncommon", "rare", "epic", "legendary"]
+# Module/building quality multiplier per tier (Factorio 2.0: +30% per level, legendary 2.5x).
+TIER_MULTIPLIER = {"normal": 1.0, "uncommon": 1.3, "rare": 1.6, "epic": 1.9, "legendary": 2.5}
+QUALITY_MODULE_3 = 0.025   # quality chance per normal quality-module-3
+PROD_MODULE_3 = 0.10       # productivity per normal productivity-module-3
+
+DEFAULT_MODULE_TIER = "legendary"
+DEFAULT_RESEARCH = 300.0
+MAX_RESEARCH = 10000.0
+
+
+def display_name(name):
+    """'tungsten-plate' -> 'Tungsten plate' (the dumps carry no English locale)."""
+    return name.replace("-", " ").capitalize()
+
+
+def normalize_item(text):
+    """User input ('Tungsten Plate', ' tungsten_plate ') -> prototype name ('tungsten-plate')."""
+    return "-".join(text.strip().lower().replace("_", " ").split())
+
+
+def parse_options(query):
+    """Query-string dict (single values) -> the web UI's option dict, with defaults for
+    anything missing or invalid."""
+    tier = query.get("modules", DEFAULT_MODULE_TIER)
+    if tier not in TIER_MULTIPLIER:
+        tier = DEFAULT_MODULE_TIER
+    try:
+        research = float(query.get("research", DEFAULT_RESEARCH))
+    except ValueError:
+        research = DEFAULT_RESEARCH
+    research = min(max(research, 0.0), MAX_RESEARCH)
+    return dict(modules=tier, research=research)
+
+
+def to_tool_args(options):
+    """Web UI options -> the args namespace quality_tool.analyze() expects."""
+    args = dict(qt.DEFAULT_OPTIONS)
+    mult = TIER_MULTIPLIER[options["modules"]]
+    args["quality_effect"] = QUALITY_MODULE_3 * mult
+    args["prod_effect"] = PROD_MODULE_3 * mult
+    args["research"] = args["scrap_research"] = options["research"]
+    return SimpleNamespace(**args)
+
+
+def _json_default(value):
+    if isinstance(value, set):
+        return sorted(value)
+    if hasattr(value, "item"):   # numpy scalar
+        return value.item()
+    raise TypeError(f"not JSON serializable: {type(value).__name__}")
+
+
+def _file_fingerprint(path):
+    st = os.stat(path)
+    return f"{os.path.basename(path)}:{st.st_size}:{st.st_mtime_ns}"
+
+
+class AnalysisService:
+    def __init__(self, cache_dir=os.path.join(qt.HERE, ".cache")):
+        self.cache_dir = cache_dir
+        self._load_lock = threading.Lock()
+        self._loaded = None
+        self._memory = {}
+        self._key_locks = {}
+        self._key_locks_lock = threading.Lock()
+        with open(qt.__file__, "rb") as f:
+            code_hash = hashlib.sha256(f.read()).hexdigest()[:16]
+        data_files = [os.path.join(qt.HERE, n) for n in ("recipes_list.json", "data-raw-dump.json")]
+        self._version = code_hash + "|" + "|".join(_file_fingerprint(p) for p in data_files)
+
+    def _data(self):
+        with self._load_lock:
+            if self._loaded is None:
+                recipes, raw = qt.load_data()
+                machines = qt.build_machine_index(raw)
+                recycler = next(m for m in machines if m["name"] == "recycler")
+                self._loaded = SimpleNamespace(recipes=recipes, machines=machines, recycler=recycler,
+                                               items=self._loopable_items(recipes))
+            return self._loaded
+
+    @staticmethod
+    def _loopable_items(recipes):
+        """Items that have at least one candidate loop shape (same tests as
+        find_ingredient_candidates / find_self_candidate, minus the evaluation), for the
+        search box suggestions."""
+        by_name = {r["name"]: r for r in recipes}
+        items = set()
+        for r in recipes:
+            rec = by_name.get(r["name"] + "-recycling")
+            if not rec:
+                continue
+            returned = {x["name"] for x in rec.get("results", [])}
+            ingredients = {i["name"] for i in r.get("ingredients", []) if i.get("type") == "item"}
+            items.update(i for i in ingredients & returned if i != r["name"])
+            if ingredients & returned or r["name"] in returned:
+                items.add(r["name"])
+        return sorted(items)
+
+    def items(self):
+        return self._data().items
+
+    def suggestions(self, item, n=6):
+        return difflib.get_close_matches(item, self.items(), n=n, cutoff=0.5)
+
+    def _key_lock(self, key):
+        with self._key_locks_lock:
+            return self._key_locks.setdefault(key, threading.Lock())
+
+    def analysis(self, item, options):
+        """Cached quality_tool.analyze() result as plain JSON-able data:
+        {"item", "options", "rows": [...]} -- rows is empty when there's no viable loop."""
+        key_src = json.dumps(dict(item=item, options=options, version=self._version), sort_keys=True)
+        key = hashlib.sha256(key_src.encode()).hexdigest()
+        if key in self._memory:
+            return self._memory[key]
+        # one computation per key at a time; concurrent requests for it wait and reuse it
+        with self._key_lock(key):
+            if key in self._memory:
+                return self._memory[key]
+            path = os.path.join(self.cache_dir, key + ".json")
+            result = None
+            try:
+                with open(path) as f:
+                    result = json.load(f)
+            except (OSError, ValueError):
+                pass
+            if result is None:
+                result = self._compute(item, options)
+                os.makedirs(self.cache_dir, exist_ok=True)
+                tmp = f"{path}.{threading.get_ident()}.tmp"
+                with open(tmp, "w") as f:
+                    json.dump(result, f, default=_json_default)
+                os.replace(tmp, path)
+            self._memory[key] = result
+            return result
+
+    def _compute(self, item, options):
+        d = self._data()
+        rows = qt.analyze(item, d.recipes, d.machines, d.recycler, to_tool_args(options))
+        # round-trip through JSON so the in-memory copy matches what the disk cache returns
+        return json.loads(json.dumps(dict(item=item, options=options, rows=rows), default=_json_default))

@@ -152,8 +152,9 @@ def solve(crafts_normal, out_per_craft, ret_per_item, q_craft, q_rec, top=TOP, i
     Returns (external_input, legendary_output) where legendary_output means:
       recycle_top=True  -> ingredient sets recovered at legendary tier (via recycling)
       recycle_top=False -> legendary ITEMS produced directly by crafting (kept)
-    detail=True also returns (c, S, R) -- c: craft batches/s per tier, S: items crafted/s
-    per tier, R: items sent to the recycler/s per tier -- for machine-count calculations.
+    detail=True also returns (c, S, R, I) -- c: craft batches/s per tier, S: items crafted/s
+    per tier, R: items sent to the recycler/s per tier, I: ingredient sets/s returned by the
+    recyclers per tier -- for machine-count and flowchart calculations.
     """
     Pl, Rc = transition(q_craft, top), transition(q_rec, top)
     c = np.zeros(top)
@@ -190,7 +191,7 @@ def solve(crafts_normal, out_per_craft, ret_per_item, q_craft, q_rec, top=TOP, i
     else:
         legendary = S[top - 1]  # items crafted straight into legendary, kept
     if detail:
-        return ext_in, legendary, c, S, R
+        return ext_in, legendary, c, S, R, I
     return ext_in, legendary
 
 
@@ -243,6 +244,19 @@ def load_data():
     return recipes, raw
 
 
+ENERGY_UNITS = {"W": 1.0, "kW": 1e3, "MW": 1e6, "GW": 1e9}
+
+
+def parse_energy(text):
+    """'2500kW' -> 2500000.0 (watts). Unknown/missing -> 0.0."""
+    if not text:
+        return 0.0
+    for unit in ("GW", "MW", "kW", "W"):
+        if text.endswith(unit):
+            return float(text[:-len(unit)]) * ENERGY_UNITS[unit]
+    return 0.0
+
+
 def build_machine_index(raw):
     machines = []
     for kind in ("assembling-machine", "furnace"):
@@ -253,11 +267,12 @@ def build_machine_index(raw):
             cats = e.get("crafting_categories", [])
             base_prod = (e.get("effect_receiver") or {}).get("base_effect", {}).get("productivity", 0.0) or 0.0
             allows_prod = "productivity" in (e.get("allowed_effects") or [])
-            energy = e.get("energy_usage") or e.get("max_energy_usage")
+            energy = parse_energy(e.get("energy_usage") or e.get("max_energy_usage"))
+            electric = (e.get("energy_source") or {}).get("type") == "electric"
             speed = e.get("crafting_speed") or 1.0
             machines.append(dict(name=name, slots=slots, categories=set(cats),
                                   base_prod=base_prod, allows_prod_modules=allows_prod, energy=energy,
-                                  speed=speed))
+                                  electric=electric, speed=speed))
     return machines
 
 
@@ -388,7 +403,7 @@ def find_ingredient_candidates(item, recipes):
         recycle_time = rec.get("energy_required") or 0.5
         out.append(dict(mode="ingredient", name=r["name"], category=r.get("category"), w_in=w_in,
                          n_out=n_out, allow_prod=allow_prod, host_options=host_options, imports=imports,
-                         craft_time=craft_time, recycle_time=recycle_time))
+                         craft_time=craft_time, recycle_time=recycle_time, ingredients=ing_items))
     return out
 
 
@@ -413,7 +428,7 @@ def find_self_candidate(item, recipes):
     return dict(mode="self", name=r["name"], category=r.get("category"), n_out=n_out,
                 allow_prod=allow_prod, host_options=host_options, imports=imports,
                 returns_ingredients=returns_ingredients, returns_self=returns_self,
-                craft_time=craft_time, recycle_time=recycle_time)
+                craft_time=craft_time, recycle_time=recycle_time, ingredients=ing_items)
 
 
 def find_base_recipe(item, recipes):
@@ -475,34 +490,94 @@ def beacon_speed_bonus(n):
     return BEACON_DIST_EFFECTIVITY * (n ** 0.5) * BEACON_MODULE_SUM
 
 
-def modules_for_target_rate(c_arr, S_arr, R_arr, w_in, machine_name, machine_speed, craft_time,
-                             n_qual, n_prod, recycler_speed, recycle_time, recycler_slots,
+# Power estimate. Module consumption effects don't scale with module quality (from
+# data-raw-dump: productivity-module-3 +80%, speed-module-3 +70%, quality-module-3 none),
+# and a machine's total consumption can't drop below 20% of its base usage.
+PROD_MODULE_CONSUMPTION = 0.8
+SPEED_MODULE_CONSUMPTION = 0.7
+MIN_CONSUMPTION = 0.2
+MIN_SPEED = 0.2   # same -80% floor applies to the speed bonus (e.g. 8 productivity modules)
+# Beacons also transmit their speed modules' consumption penalty, with the same
+# distribution_effectivity * sqrt(n) scaling as the speed bonus.
+BEACON_CONSUMPTION_SUM = 2 * SPEED_MODULE_CONSUMPTION
+BEACON_POWER_W = 480e3 / 6   # beacon 480kW * legendary beacon_power_usage_multiplier (1/6)
+# Beacons are shared between neighbouring machines: beacon_tool.py's row layouts that reach
+# 8-beacon coverage come out at 2.7-3.3 beacons per machine, so 3 is the planning number.
+BEACONS_PER_MACHINE = 3.0
+
+
+def modules_for_target_rate(c_arr, S_arr, R_arr, w_in, machine, craft_time,
+                             n_qual, n_prod, recycler, recycle_time,
                              legendary_real_rate, target_rate=60.0, max_beacons=BEACON_COUNT_ASSUMED):
-    """Machine/module counts and a rough size estimate, scaled to a TARGET LEGENDARY OUTPUT
-    RATE (items/s), not raw slot counts per machine. Module speed maluses only
-    (-5%/quality, -15%/productivity) for the base speed -- no legendary-building speed
+    """Machine/module counts, power and a rough size estimate, scaled to a TARGET LEGENDARY
+    OUTPUT RATE (items/s), not raw slot counts per machine. Module speed maluses only
+    (-5%/quality, -15%/productivity, floored at the game's -80% minimum, like
+    MIN_CONSUMPTION) for the base speed -- no legendary-building speed
     bonus, since that multiplies every candidate equally and cancels out of the RELATIVE
     ranking; beacons (only for n_qual==0, see BEACON_* above) DO get applied, since
     that's the one case this tool models deliberately. max_beacons lets a host (e.g.
-    Aquilo) cap how many beacons are assumed to reach one machine."""
+    Aquilo) cap how many beacons are assumed to reach one machine.
+    Returns a dict; craft_machines/recycle_machines are per-tier lists (exact, fractional).
+    power_w only counts electric machines (a biochamber burns nutrients instead)."""
     if legendary_real_rate <= 0:
         return None
     scale = target_rate / legendary_real_rate
-    craft_speed = machine_speed * max(0.0, 1 - n_qual * 0.05 - n_prod * 0.15)
+    craft_speed = machine["speed"] * max(MIN_SPEED, 1 - n_qual * 0.05 - n_prod * 0.15)
     beacons = min(BEACON_COUNT_ASSUMED, max_beacons) if (n_qual == 0 and n_prod > 0) else 0
     if beacons:
         craft_speed *= (1 + beacon_speed_bonus(beacons))
     max_crafts_per_sec = craft_speed / craft_time
-    craft_machines = (c_arr.sum() * scale) / max_crafts_per_sec
-    recycle_speed = recycler_speed * max(0.0, 1 - recycler_slots * 0.05)
+    craft_by_tier = c_arr * scale / max_crafts_per_sec
+    craft_machines = craft_by_tier.sum()
+    recycle_speed = recycler["speed"] * max(MIN_SPEED, 1 - recycler["slots"] * 0.05)
     max_recycled_per_sec = recycle_speed / recycle_time
-    recycle_machines = (R_arr.sum() * scale) / max_recycled_per_sec
-    modules_needed = craft_machines * (n_qual + n_prod) + recycle_machines * recycler_slots
-    size = estimate_size(machine_name, craft_machines, beacons) + recycler_size(recycle_machines)
-    return modules_needed, size
+    recycle_by_tier = R_arr * scale / max_recycled_per_sec
+    recycle_machines = recycle_by_tier.sum()
+    quality_modules = craft_machines * n_qual + recycle_machines * recycler["slots"]
+    prod_modules = craft_machines * n_prod
+    beacon_count = craft_machines * BEACONS_PER_MACHINE if beacons else 0.0
+    size = estimate_size(machine["name"], craft_machines, beacons) + recycler_size(recycle_machines)
+    consumption = 1 + n_prod * PROD_MODULE_CONSUMPTION
+    if beacons:
+        consumption += BEACON_DIST_EFFECTIVITY * (beacons ** 0.5) * BEACON_CONSUMPTION_SUM
+    power_w = recycle_machines * recycler["energy"] + beacon_count * BEACON_POWER_W
+    if machine["electric"]:
+        power_w += craft_machines * machine["energy"] * max(MIN_CONSUMPTION, consumption)
+    return dict(modules_needed=quality_modules + prod_modules, quality_modules=quality_modules,
+                prod_modules=prod_modules, beacons=beacon_count, beacons_per_machine=beacons,
+                size=size, power_w=power_w, craft_speed=craft_speed, recycle_speed=recycle_speed,
+                craft_machines=craft_by_tier.tolist(), recycle_machines=recycle_by_tier.tolist())
 
 
-def evaluate_candidate(c, machines, recycler, q_rec, args):
+def loop_flows(c, item, ext_in, c_arr, S_arr, R_arr, I_arr, legendary_real_rate):
+    """Per-tier flows and the loop's external inputs/outputs, per 1 legendary item/s.
+    Item ingredients enter as whole normal-quality sets (the recycler hands the rest back);
+    fluids have no quality and aren't returned, so every craft at every tier consumes them.
+    In an ingredient loop the recycled legendary sets also yield the recipe's OTHER item
+    ingredients at legendary quality -- a by-product, reported with target=False."""
+    scale = 1.0 / legendary_real_rate
+    sets_in = ext_in * scale
+    crafts = c_arr.sum() * scale
+    inputs = []
+    for i in c["ingredients"]:
+        if i.get("type") == "fluid":
+            inputs.append(dict(name=i["name"], type="fluid", rate=i["amount"] * crafts))
+        else:
+            inputs.append(dict(name=i["name"], type="item", rate=i["amount"] * sets_in))
+    outputs = []
+    if c["mode"] == "ingredient":
+        legendary_sets = I_arr[-1] * scale
+        for i in c["ingredients"]:
+            if i.get("type") == "item":
+                outputs.append(dict(name=i["name"], rate=i["amount"] * legendary_sets, target=i["name"] == item))
+    else:
+        outputs.append(dict(name=item, rate=1.0, target=True))
+    return dict(crafts=(c_arr * scale).tolist(), items=(S_arr * scale).tolist(),
+                recycled=(R_arr * scale).tolist(), returned=(I_arr * scale).tolist(),
+                inputs=inputs, outputs=outputs)
+
+
+def evaluate_candidate(c, item, machines, recycler, q_rec, args):
     machine = pick_machine(c["category"], machines)
     if machine is None:
         return None
@@ -517,18 +592,18 @@ def evaluate_candidate(c, machines, recycler, q_rec, args):
         if c["mode"] == "ingredient":
             out_per_craft = n_out * (1 + p_total)
             ret_per_item = 0.25 / n_out
-            ext_in, leg, c_arr, S_arr, R_arr = solve(1.0, out_per_craft, ret_per_item, q_craft, q_rec,
-                                                      recycle_top=True, detail=True)
+            ext_in, leg, c_arr, S_arr, R_arr, I_arr = solve(1.0, out_per_craft, ret_per_item, q_craft, q_rec,
+                                                             recycle_top=True, detail=True)
             legendary_real_rate = leg * w_in
         elif c["returns_self"]:
             ext_in, leg = solve_self_decay(p_total, q_craft, q_rec)
-            c_arr = S_arr = R_arr = None
+            c_arr = S_arr = R_arr = I_arr = None
             legendary_real_rate = leg
         else:
             out_per_craft = n_out * (1 + p_total)
             ret_per_item = 0.25 / n_out
-            ext_in, leg, c_arr, S_arr, R_arr = solve(1.0, out_per_craft, ret_per_item, q_craft, q_rec,
-                                                      recycle_top=False, detail=True)
+            ext_in, leg, c_arr, S_arr, R_arr, I_arr = solve(1.0, out_per_craft, ret_per_item, q_craft, q_rec,
+                                                             recycle_top=False, detail=True)
             legendary_real_rate = leg
 
         if leg <= 0:
@@ -536,11 +611,14 @@ def evaluate_candidate(c, machines, recycler, q_rec, args):
         ratio = ext_in / leg
         if best is None or ratio < best[0]:
             best = (ratio, machine["name"], n_qual, n_prod, p_total, q_craft,
-                     c_arr, S_arr, R_arr, w_in, legendary_real_rate)
+                     c_arr, S_arr, R_arr, I_arr, ext_in, w_in, legendary_real_rate)
 
     if best is None:
         return None
-    ratio, mach, nq, npth, p_, q_, c_arr, S_arr, R_arr, w_in, legendary_real_rate = best
+    ratio, mach, nq, npth, p_, q_, c_arr, S_arr, R_arr, I_arr, ext_in, w_in, legendary_real_rate = best
+    flows = None
+    if c_arr is not None:
+        flows = loop_flows(c, item, ext_in, c_arr, S_arr, R_arr, I_arr, legendary_real_rate)
     rows = []
     for host, size_penalty in c["host_options"]:
         imports = set(c["imports"])
@@ -548,23 +626,37 @@ def evaluate_candidate(c, machines, recycler, q_rec, args):
             imports.discard(host)  # local, not an import, if that's where you're building
 
         max_beacons = AQUILO_BEACON_CAP.get(mach, BEACON_COUNT_ASSUMED) if host == "Aquilo" else BEACON_COUNT_ASSUMED
+        per_unit = None
         if c_arr is not None:
-            result = modules_for_target_rate(
-                c_arr, S_arr, R_arr, w_in, mach, machine["speed"], c["craft_time"],
-                nq, npth, recycler["speed"], c["recycle_time"], recycler["slots"],
-                legendary_real_rate, max_beacons=max_beacons)
-            if result is None:
+            # measured per 1 legendary item/s: everything is linear, so callers just scale it
+            per_unit = modules_for_target_rate(
+                c_arr, S_arr, R_arr, w_in, machine, c["craft_time"],
+                nq, npth, recycler, c["recycle_time"],
+                legendary_real_rate, target_rate=1.0, max_beacons=max_beacons)
+            if per_unit is None:
                 continue
-            modules_needed, size = result
+            per_unit.update(flows)
+            modules_needed = per_unit["modules_needed"] * SCORE_RATE
+            size = per_unit["size"] * SCORE_RATE
+            power_w = per_unit["power_w"] * SCORE_RATE
         else:
             modules_needed = nq + npth + recycler["slots"]  # fallback: degenerate decay loop
             size = estimate_size(mach, 1, 0) + recycler_size(1)  # rough, rarely the winner
+            power_w = 0.0  # not modeled for decay loops
 
         rows.append(dict(ratio=ratio, machine=mach, n_qual=nq, n_prod=npth, p=p_, q=q_,
-                          modules_needed=modules_needed, size=size, host=host, size_penalty=size_penalty,
-                          imports=imports, mode=c["mode"], name=c["name"], complexity=1))
+                          modules_needed=modules_needed, size=size, power_w=power_w,
+                          host=host, size_penalty=size_penalty,
+                          imports=imports, mode=c["mode"], name=c["name"], complexity=1,
+                          craft_time=c["craft_time"], recycle_time=c["recycle_time"],
+                          machine_electric=machine["electric"], recycler_slots=recycler["slots"],
+                          q_rec=q_rec, per_unit=per_unit))
     return rows
 
+
+# Target legendary output rate (items/s) the module/size/power terms of the score and the
+# CLI table are measured at.
+SCORE_RATE = 60.0
 
 SCORE_HELP = """
 Composite score (lower is better), weights are placeholders for you to tune:
@@ -575,65 +667,50 @@ Composite score (lower is better), weights are placeholders for you to tune:
           + w_modules     * modules_needed
           + w_complexity  * complexity ** complexity_exponent
           + w_space       * effective_size
-          + w_power       * power_consumption      (rough placeholder, not modeled yet)
+          + w_power       * power_MW
 
-ratio/modules_needed/size are computed per candidate+host at a 60-items/s target rate
+ratio/modules_needed/size/power are computed per candidate+host at a 60-items/s target rate
 (see modules_for_target_rate / estimate_size). size is a planning estimate, not a real
 layout solver -- it assumes a fixed 8-beacon-touches-a-machine planning number for any
 all-productivity (0 quality module) craft stage, and a fixed footprint+infrastructure
 tile allowance per machine type ("if we want to do better than an estimation, we need to
-actually build and test the factory -- too many factors"). power_consumption is not
-modeled at all yet. Tune the --w-* flags against your own judgement call on which
-solution "feels" right; a later version could do this by letting you vote on proposed
-solutions and fitting the weights to match.
+actually build and test the factory -- too many factors"). power is electric only, from
+the machines' base usage plus module/beacon consumption effects (see PROD_MODULE_CONSUMPTION
+and friends); it's off (w_power=0) by default. Tune the --w-* flags against your own
+judgement call on which solution "feels" right; a later version could do this by letting
+you vote on proposed solutions and fitting the weights to match.
 """
 
+# Shared by the CLI flags and the web UI, so both rank things the same way by default.
+DEFAULT_OPTIONS = dict(
+    quality_effect=0.0625, prod_effect=0.25, research=300.0, scrap_research=300.0,
+    w_ratio=1.0, w_modules=0.0005, w_complexity=0.1, complexity_exponent=2.0,
+    w_power=0.0, w_space=0.0002,
+)
 
-def main():
-    p = argparse.ArgumentParser(description="Find the best legendary-quality upcycling loop for an item.",
-                                 epilog=SCORE_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("item")
-    p.add_argument("--chain", action="store_true")
-    p.add_argument("--quality-effect", type=float, default=0.0625)
-    p.add_argument("--prod-effect", type=float, default=0.25)
-    p.add_argument("--research", type=float, default=300.0)
-    p.add_argument("--scrap-research", type=float, default=300.0)
-    p.add_argument("--w-ratio", type=float, default=1.0)
-    p.add_argument("--w-modules", type=float, default=0.0005)
-    p.add_argument("--w-complexity", type=float, default=0.1)
-    p.add_argument("--complexity-exponent", type=float, default=2.0)
-    p.add_argument("--w-power", type=float, default=0.0)
-    p.add_argument("--w-space", type=float, default=0.0002)
-    args = p.parse_args()
 
-    recipes, raw = load_data()
-    machines = build_machine_index(raw)
-    drills = build_mining_index(raw)
-    resources = build_resource_index(raw)
-    recycler = next(m for m in machines if m["name"] == "recycler")
+def analyze(item, recipes, machines, recycler, args):
+    """Every viable loop for `item`, best score first (an empty list if there's none).
+    args needs the DEFAULT_OPTIONS fields. Each row is a plain dict; row["per_unit"] holds
+    machine/module/power/flow numbers per 1 legendary item/s (None for a decay loop)."""
     q_rec = recycler["slots"] * args.quality_effect
 
-    raw_candidates = find_ingredient_candidates(args.item, recipes)
-    self_c = find_self_candidate(args.item, recipes)
+    raw_candidates = find_ingredient_candidates(item, recipes)
+    self_c = find_self_candidate(item, recipes)
     if self_c is not None:
         raw_candidates.append(self_c)
-
-    if not raw_candidates:
-        print(f"No craft+recycle loop found for '{args.item}'.")
-        sys.exit(0)
 
     results = []
     for c in raw_candidates:
         if c["mode"] == "self" and not c["returns_ingredients"] and not c["returns_self"]:
             continue  # no recycling path at all, skip
-        rows = evaluate_candidate(c, machines, recycler, q_rec, args)
+        rows = evaluate_candidate(c, item, machines, recycler, q_rec, args)
         if rows is None:
             continue
         results.extend(rows)
 
     if not results:
-        print(f"No viable loop found for '{args.item}'.")
-        sys.exit(0)
+        return []
 
     best_ratio = min(r["ratio"] for r in results)
     for r in results:
@@ -641,18 +718,13 @@ def main():
         r["score"] = (args.w_ratio * (r["ratio"] / best_ratio)
                       + args.w_modules * r["modules_needed"]
                       + args.w_complexity * (r["complexity"] ** args.complexity_exponent)
-                      + args.w_space * r["effective_size"])
+                      + args.w_space * r["effective_size"]
+                      + args.w_power * r["power_w"] / 1e6)
     results.sort(key=lambda r: r["score"])
 
     min_modules = min(r["modules_needed"] for r in results)
     min_size = min(r["effective_size"] for r in results)
-
-    print(f"Best routes to legendary '{args.item}' (recycler: {recycler['slots']} quality modules, q_rec={q_rec:.4f}):\n")
-    print(f"{'recipe':<22} {'mode':<10} {'machine':<18} {'Q/P':<8} {'ratio':>8} {'vs best':>8} "
-          f"{'mods@60/s':>9} {'tiles@60/s':>10} {'host':<16} {'pen':>4} {'imports':<18} {'score':>8}")
     for r in results:
-        vs_best = f"{r['ratio']/best_ratio*100:.0f}%"
-        imports = ",".join(sorted(r["imports"])) if r["imports"] else "-"
         tags = []
         if r is results[0]:
             tags.append("BEST SCORE")
@@ -662,12 +734,42 @@ def main():
             tags.append("FEWEST MODULES")
         if r["effective_size"] == min_size:
             tags.append("SMALLEST")
+        r["tags"] = tags
+        r["vs_best"] = r["ratio"] / best_ratio
+    return results
+
+
+def main():
+    p = argparse.ArgumentParser(description="Find the best legendary-quality upcycling loop for an item.",
+                                 epilog=SCORE_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("item")
+    p.add_argument("--chain", action="store_true")
+    for opt, default in DEFAULT_OPTIONS.items():
+        p.add_argument("--" + opt.replace("_", "-"), type=float, default=default)
+    args = p.parse_args()
+
+    recipes, raw = load_data()
+    machines = build_machine_index(raw)
+    recycler = next(m for m in machines if m["name"] == "recycler")
+    q_rec = recycler["slots"] * args.quality_effect
+
+    results = analyze(args.item, recipes, machines, recycler, args)
+    if not results:
+        print(f"No viable craft+recycle loop found for '{args.item}'.")
+        sys.exit(0)
+
+    print(f"Best routes to legendary '{args.item}' (recycler: {recycler['slots']} quality modules, q_rec={q_rec:.4f}):\n")
+    print(f"{'recipe':<22} {'mode':<10} {'machine':<18} {'Q/P':<8} {'ratio':>8} {'vs best':>8} "
+          f"{'mods@60/s':>9} {'tiles@60/s':>10} {'MW@60/s':>8} {'host':<16} {'pen':>4} {'imports':<18} {'score':>8}")
+    for r in results:
+        vs_best = f"{r['vs_best']*100:.0f}%"
+        imports = ",".join(sorted(r["imports"])) if r["imports"] else "-"
         name_mode = f"{r['name']}"
         qp_str = f"{r['n_qual']}Q{r['n_prod']}P"
         print(f"{name_mode:<22} {r['mode']:<10} {r['machine']:<18} {qp_str:<8} "
               f"{r['ratio']:>8.2f} {vs_best:>8} {r['modules_needed']:>9.1f} {r['effective_size']:>10.0f} "
-              f"{r['host']:<16} {r['size_penalty']:>4.1f} {imports:<18} {r['score']:>8.3f}"
-              + (f"   [{', '.join(tags)}]" if tags else ""))
+              f"{r['power_w']/1e6:>8.1f} {r['host']:<16} {r['size_penalty']:>4.1f} {imports:<18} {r['score']:>8.3f}"
+              + (f"   [{', '.join(r['tags'])}]" if r["tags"] else ""))
 
     print(SCORE_HELP)
 

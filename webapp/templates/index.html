@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block main_class %}center{% endblock %}
+{% block content %}
+<section class="window dialog">
+  <h1 class="window-title"><span>Quality upcycling</span><span class="drag" aria-hidden="true"></span></h1>
+  <form class="inside-shallow dialog-body" action="/" method="get">
+    <label for="item">Calculate the best way to get <b class="q-legendary">legendary</b> items for:</label>
+    <input class="textfield" id="item" name="item" list="item-list" autocomplete="off" autofocus
+           placeholder="e.g. tungsten-plate" value="{{ query or '' }}" required>
+    {% if error %}
+    <p class="error">{{ error }}
+      {% if suggestions %}<br>Did you mean
+        {% for s in suggestions %}<a href="/{{ s }}">{{ s|display }}</a>{% if not loop.last %}, {% endif %}{% endfor %}?
+      {% endif %}
+    </p>
+    {% endif %}
+    <div class="examples">
+      Try:
+      {% for s in ["tungsten-plate", "holmium-plate", "quantum-processor", "processing-unit"] %}
+      <a class="chip" href="/{{ s }}">{{ s|display }}</a>
+      {% endfor %}
+    </div>
+    <div class="dialog-actions">
+      <span class="drag" aria-hidden="true"></span>
+      <button class="btn btn-confirm" type="submit">Calculate</button>
+    </div>
+  </form>
+</section>
+{% endblock %}
