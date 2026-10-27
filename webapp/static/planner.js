@@ -29,7 +29,7 @@
     if (x >= 100) return x.toFixed(0);
     if (x >= 10) return x.toFixed(1);
     if (x >= 0.01) return x.toFixed(2);
-    return x.toExponential(1);
+    return x > 0 ? "0.01" : x.toFixed(2);   // tiny but non-zero: round up, never show 0
   }
 
   function fmtPower(watts) {
