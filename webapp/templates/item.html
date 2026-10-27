@@ -61,7 +61,7 @@
         {% for m in metrics %}
         {% set b = bars[i][m.key] %}
         <div class="metric" data-label="{{ m.label }}"
-             title="{{ m.label }}: {{ b.value|num }} {{ m.unit }} ({{ '%.2f'|format(b.factor) }}× the best)">
+             title="{{ b.value|num }} {{ m.unit }} ({{ '%.2f'|format(b.factor) }}× the best loop's need)">
           {% set tone = "good" if b.fill > 0.95 else ("ok" if b.fill >= 0.5 else ("meh" if b.fill >= 0.2 else "bad")) %}
           <div class="bar"><div class="bar-fill tone-{{ tone }}" style="width: {{ '%.1f'|format([b.fill * 100, 1.5]|max) }}%"></div></div>
           <div class="bar-label">{% if b.factor < 1.005 %}best{% else %}×{{ b.factor|num }}{% endif %}</div>
@@ -99,9 +99,17 @@
       </select>
       buildings
     </label>
+    <label>and
+      <select class="dropdown" id="plan-belt">
+        {% for b in belts %}<option value="{{ b.rate|round(3) }}"{% if loop.first %} selected{% endif %}>{{ b.name|display }}{% if b.stack > 1 %}, stacked ×{{ b.stack }}{% endif %} ({{ b.rate|int }}/s)</option>{% endfor %}
+      </select>
+    </label>
   </form>
   <div id="plan-summary" class="plan-cards"></div>
   <div class="inside-deep flow-wrap"><svg id="plan-flow" role="img" aria-label="Flowchart of the quality loop"></svg></div>
+  <h3 class="subhead">Belt loads <span>every flow you need to belt, split by quality</span></h3>
+  <div class="inside-deep table-wrap"><table class="tier-table" id="plan-belts"></table></div>
+  <h3 class="subhead">Machines per quality</h3>
   <div class="inside-deep table-wrap"><table class="tier-table" id="plan-tiers"></table></div>
   <p class="note" id="plan-note"></p>
 </section>

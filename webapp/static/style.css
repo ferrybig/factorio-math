@@ -314,6 +314,13 @@ main.wide { max-width: 1240px; display: grid; gap: 24px; align-content: start; }
 .tier-table tbody tr:nth-child(even) { background: var(--deep-2); }
 .tier-table tfoot td { font-weight: 700; border-top: 1px solid #000; }
 .tier-table .exact { color: var(--muted); font-size: 12px; margin-left: 4px; }
+.tier-table .zero { color: #5d5b58; }
+.tier-table .belts { color: var(--heading); font-weight: 700; }
+.tier-table tr.sum td { border-top: 1px solid #000; font-weight: 700; }
+.tier-table td.flow { white-space: normal; }
+.tier-table td.flow .icon { margin-right: 4px; }
+.subhead { margin: 14px 2px 6px; font-size: 15px; color: var(--heading); }
+.subhead span { font-weight: 400; font-size: 12px; color: var(--muted); margin-left: 8px; }
 
 /* ---------- narrow screens ---------- */
 @media (max-width: 860px) {

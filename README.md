@@ -44,8 +44,13 @@ python3 -m webapp                 # http://127.0.0.1:8000/  (--host / --port to 
 
 `/` asks for an item; `/<item>` (e.g. `/tungsten-plate`) shows every loop ranked with bars
 for input, area, power and quality modules, all per legendary item so the bars compare
-loops directly. Pick a loop and enter a target rate to get building counts per quality
-tier, totals, and a flowchart. The planner state is kept in the URL, so links can be shared.
+loops directly. Pick a loop and enter a target rate to get building counts, a flowchart, and
+a belt-load table: every flow (inputs, crafters → recyclers, recycler output per ingredient
+and mixed, total recycler input, outputs) split by quality, with how many belts of the
+chosen type (speeds and max stack size from the dump) it needs. Crafters are counted per
+quality tier; recyclers as one shared area, since they pick their recipe from what's
+inserted and their mixed output is sorted afterwards. The planner state is kept in the URL,
+so links can be shared.
 
 - `webapp/service.py` — model layer: loads the dumps once and caches `quality_tool.analyze()`
   results in memory and in `.cache/` (one JSON file per item + settings). The cache key

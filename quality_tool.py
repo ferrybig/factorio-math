@@ -580,9 +580,9 @@ def loop_flows(c, item, ext_in, c_arr, S_arr, R_arr, I_arr, legendary_real_rate,
     inputs = []
     for i in c["ingredients"]:
         if i.get("type") == "fluid":
-            inputs.append(dict(name=i["name"], type="fluid", rate=i["amount"] * crafts))
+            inputs.append(dict(name=i["name"], type="fluid", amount=i["amount"], rate=i["amount"] * crafts))
         else:
-            inputs.append(dict(name=i["name"], type="item", rate=i["amount"] * sets_in))
+            inputs.append(dict(name=i["name"], type="item", amount=i["amount"], rate=i["amount"] * sets_in))
     outputs = []
     if c["mode"] == "ingredient":
         legendary_sets = I_arr[-1] * scale

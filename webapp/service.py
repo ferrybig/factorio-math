@@ -93,7 +93,7 @@ class AnalysisService:
                 machines = qt.build_machine_index(raw)
                 recycler = next(m for m in machines if m["name"] == "recycler")
                 self._loaded = SimpleNamespace(recipes=recipes, machines=machines, recycler=recycler,
-                                               items=self._loopable_items(recipes))
+                                               items=self._loopable_items(recipes), belts=self._belts(raw))
             return self._loaded
 
     @staticmethod
@@ -114,8 +114,24 @@ class AnalysisService:
                 items.add(r["name"])
         return sorted(items)
 
+    @staticmethod
+    def _belts(raw):
+        """Belt choices for the planner, fastest first: one per belt tier and stack size
+        (unstacked, and the max stack from utility-constants). A belt's speed in the dump is
+        tiles/tick; x480 gives items/s for the whole belt (2 lanes x 60 ticks x 4 items/tile)."""
+        max_stack = raw.get("utility-constants", {}).get("default", {}).get("max_belt_stack_size", 1)
+        belts = []
+        for name, e in raw.get("transport-belt", {}).items():
+            speed = e["speed"] * 480
+            for stack in sorted({max_stack, 1}, reverse=True):
+                belts.append(dict(name=name, stack=stack, rate=speed * stack))
+        return sorted(belts, key=lambda b: -b["rate"])
+
     def items(self):
         return self._data().items
+
+    def belts(self):
+        return self._data().belts
 
     def suggestions(self, item, n=6):
         return difflib.get_close_matches(item, self.items(), n=n, cutoff=0.5)

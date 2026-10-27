@@ -13,6 +13,7 @@
   const rateEl = document.getElementById("plan-rate");
   const perEl = document.getElementById("plan-per");
   const bqEl = document.getElementById("plan-bq");
+  const beltEl = document.getElementById("plan-belt");
   const rowEls = [...document.querySelectorAll(".rank-row")];
   let pick = null;
 
@@ -53,6 +54,7 @@
   if (params.has("rate")) rateEl.value = params.get("rate");
   if (params.get("per") === "min") perEl.value = "min";
   if (data.tierMultiplier[params.get("bq")]) bqEl.value = params.get("bq");
+  if ([...beltEl.options].some((o) => o.value === params.get("belt"))) beltEl.value = params.get("belt");
 
   function saveState() {
     const p = new URLSearchParams(location.search);
@@ -60,6 +62,7 @@
     p.set("rate", rateEl.value);
     p.set("per", perEl.value);
     p.set("bq", bqEl.value);
+    p.set("belt", beltEl.value);
     history.replaceState(null, "", `${location.pathname}?${p}`);
   }
 
@@ -78,7 +81,7 @@
   }
 
   rowEls.forEach((el, i) => el.addEventListener("click", () => select(i, true)));
-  [rateEl, perEl, bqEl].forEach((el) => el.addEventListener("input", () => { render(); saveState(); }));
+  [rateEl, perEl, bqEl, beltEl].forEach((el) => el.addEventListener("input", () => { render(); saveState(); }));
 
   // ---------- rendering ----------
   function card(label, value, sub, icon = "") {
@@ -101,7 +104,9 @@
     const totalCrafters = sum(crafters);
     const beacons = crafters.map((x) => (totalCrafters ? pu.beacons * k * x / totalCrafters : 0));
     const nCrafters = sum(crafters.map(whole));
-    const nRecyclers = sum(recyclers.map(whole));
+    // recyclers pick their recipe from whatever is inserted, so they're one shared area:
+    // round up once over all qualities, not per quality like the crafters
+    const nRecyclers = whole(sum(recyclers));
     const nBeacons = sum(beacons.map(whole));
     const qualityModules = nCrafters * row.n_qual + nRecyclers * row.recycler_slots;
     const [power, powerUnit] = fmtPower(pu.power_w * k);
@@ -111,7 +116,7 @@
       `Build plan: <span class="q-legendary">${display(row.name)}</span> ${kindName}`;
 
     let cards = card("Crafting machines", fmt(nCrafters), `${display(row.machine)} · exact ${fmt(totalCrafters)}`, iconHtml(row.machine, 24));
-    cards += card("Recyclers", fmt(nRecyclers), `exact ${fmt(sum(recyclers))}`, iconHtml("recycler", 24));
+    cards += card("Recyclers", fmt(nRecyclers), `one shared area · exact ${fmt(sum(recyclers))}`, iconHtml("recycler", 24));
     cards += card("Quality modules", fmt(qualityModules),
       `${row.n_qual} per crafter, ${row.recycler_slots} per recycler`, iconHtml("quality-module-3", 24));
     if (row.n_prod) {
@@ -125,33 +130,83 @@
     cards += card("Area", `~${fmt(pu.size * row.size_penalty * k)}`, `tiles · ${row.host}`);
     document.getElementById("plan-summary").innerHTML = cards;
 
+    renderBelts(row, pu, perSec, flow, unit);
     renderTable(row, pu, crafters, recyclers, flow, unit);
-    renderFlow(row, pu, crafters, recyclers, beacons, flow, unit);
+    if (pu.kind === "decay") renderDecayFlow(row, pu, crafters, recyclers, flow, unit);
+    else renderFlow(row, pu, crafters, recyclers, beacons, flow, unit);
 
     const bq = bqEl.value;
     document.getElementById("plan-note").textContent =
-      `Machine counts round up per quality tier (each tier is its own production line). ` +
+      `Crafter counts round up per quality tier (each tier is its own production line); recyclers ` +
+      `round up once, as one shared area whose mixed output is sorted afterwards. ` +
       `Crafters: ${display(row.machine)} with ${row.n_qual} quality${row.n_prod ? ` + ${row.n_prod} productivity` : ""} modules` +
       `${pu.beacons_per_machine ? ` and ${pu.beacons_per_machine} speed beacons` : ""}; ` +
       `${bq} buildings run ${data.tierMultiplier[bq]}× faster than normal ones. ` +
       `Power and area are estimates; input and output rates are exact for this model.`;
   }
 
+  // Every flow that needs belting, per quality, with its total and the belts it takes.
+  // Values are per 1 legendary/s; perSec scales them to belt load, flow to the display unit.
+  function renderBelts(row, pu, perSec, flow, unit) {
+    const tiers = data.tiers, top = tiers.length - 1;
+    const beltRate = parseFloat(beltEl.value);
+    const kind = pu.kind;
+    const colSum = (edges, t) => sum(edges.map((targets) => targets[t]));
+    const atTier = (t, v) => tiers.map((_, i) => (i === t ? v : 0));
+    const lines = [];   // [label html, per-tier values, isFluid, isSum]
+
+    for (const inp of pu.inputs) {
+      lines.push([`${iconHtml(inp.name, 16)}${display(inp.name)} <span class="exact">in</span>`, atTier(0, inp.rate), inp.type === "fluid"]);
+    }
+    // crafters -> recyclers (a self/decay loop keeps its legendary items instead)
+    const toRecyclers = tiers.map((_, t) => (kind !== "extract" && t === top ? 0 : colSum(pu.craft_edges, t)));
+    lines.push([`${iconHtml(row.machine, 16)}${display(row.machine)}s → recyclers`, toRecyclers]);
+    if (kind === "decay") {
+      const loop = tiers.map((_, t) => (t === top ? 0 : colSum(pu.recycle_edges, t)));
+      lines.push([`${iconHtml("recycler", 16)}Recyclers → recyclers (loop)`, loop]);
+    } else {
+      // recycler output per ingredient, mixed on the belt until it's sorted by quality
+      const items = pu.inputs.filter((i) => i.type === "item");
+      const perIngredient = items.map((i) => tiers.map((_, t) => colSum(pu.recycle_edges, t) * i.amount));
+      items.forEach((i, n) => lines.push([`${iconHtml("recycler", 16)}Recyclers → ${display(i.name)}`, perIngredient[n]]));
+      if (items.length > 1) {
+        lines.push(["Recycler output, all mixed", tiers.map((_, t) => sum(perIngredient.map((v) => v[t]))), false, true]);
+      }
+    }
+    lines.push([`${iconHtml("recycler", 16)}Recycler input, all qualities`, pu.recycled, false, true]);
+    for (const out of pu.outputs) {
+      lines.push([`${iconHtml(out.name, 16)}${display(out.name)} <span class="exact">out${out.target ? "" : ", by-product"}</span>`, atTier(top, out.rate)]);
+    }
+
+    const cell = (v) => `<td>${v > 1e-12 ? fmt(v * flow) : '<span class="zero">–</span>'}</td>`;
+    let html = `<thead><tr><th>Flow (${unit.slice(1)})</th>` +
+      tiers.map((t) => `<th class="q-${t}">${iconHtml(`quality-${t}`, 16)}</th>`).join("") +
+      `<th>Total${unit}</th><th>Belts</th></tr></thead><tbody>`;
+    for (const [label, values, fluid, isSum] of lines) {
+      const total = sum(values);
+      const belts = total * perSec / beltRate;
+      html += `<tr${isSum ? ' class="sum"' : ""}><td class="flow">${label}</td>` +
+        values.map(cell).join("") + `<td>${fmt(total * flow)}</td>` +
+        `<td>${fluid ? '<span class="exact">pipe</span>' : `<span class="belts">${whole(belts)}</span><span class="exact">${fmt(belts)}</span>`}</td></tr>`;
+    }
+    document.getElementById("plan-belts").innerHTML = html + "</tbody>";
+  }
+
   function renderTable(row, pu, crafters, recyclers, flow, unit) {
     const exact = (x) => (x > 0 ? `<span class="exact">${fmt(x)}</span>` : "");
     const back = pu.kind === "decay" ? "Items back" : "Sets back";
     let html = `<thead><tr><th>Quality</th><th>${display(row.machine)}s</th><th>Crafts${unit}</th>` +
-      `<th>Items made${unit}</th><th>Recyclers</th><th>Recycled${unit}</th><th>${back}${unit}</th></tr></thead><tbody>`;
+      `<th>Items made${unit}</th><th>Recycler share</th><th>Recycled${unit}</th><th>${back}${unit}</th></tr></thead><tbody>`;
     data.tiers.forEach((t, i) => {
       html += `<tr><td class="q-${t}">${iconHtml(`quality-${t}`, 16)} ${display(t)}</td>` +
         `<td>${whole(crafters[i])}${exact(crafters[i])}</td>` +
         `<td>${fmt(pu.crafts[i] * flow)}</td><td>${fmt(pu.items[i] * flow)}</td>` +
-        `<td>${whole(recyclers[i])}${exact(recyclers[i])}</td>` +
+        `<td>${fmt(recyclers[i])}</td>` +
         `<td>${fmt(pu.recycled[i] * flow)}</td><td>${fmt(pu.returned[i] * flow)}</td></tr>`;
     });
     html += `</tbody><tfoot><tr><td>Total</td><td>${sum(crafters.map(whole))}</td>` +
       `<td>${fmt(sum(pu.crafts) * flow)}</td><td>${fmt(sum(pu.items) * flow)}</td>` +
-      `<td>${sum(recyclers.map(whole))}</td><td>${fmt(sum(pu.recycled) * flow)}</td>` +
+      `<td>${whole(sum(recyclers))}${exact(sum(recyclers))}</td><td>${fmt(sum(pu.recycled) * flow)}</td>` +
       `<td>${fmt(sum(pu.returned) * flow)}</td></tr></tfoot>`;
     document.getElementById("plan-tiers").innerHTML = html;
   }
@@ -185,6 +240,20 @@
     });
     if (tooltip) path.append(el("title", {}, tooltip));
     parent.append(path);
+  }
+
+  // one arrowhead marker per line colour
+  function arrowDefs() {
+    const defs = el("defs", {});
+    for (const color of [...Object.values(TIER_COLORS), BEACON_COLOR, "#cfcfcf"]) {
+      const m = el("marker", {
+        id: `arrow-${color.slice(1)}`, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 9, markerHeight: 9,
+        markerUnits: "userSpaceOnUse", orient: "auto-start-reverse",
+      });
+      m.append(el("path", { d: "M0,0 L10,5 L0,10 z", fill: color }));
+      defs.append(m);
+    }
+    return defs;
   }
 
   const vCurve = (sx, sy, tx, ty) => {
@@ -258,16 +327,7 @@
     const kind = pu.kind;
     const machine = display(row.machine);
 
-    const defs = el("defs", {});
-    for (const color of [...Object.values(TIER_COLORS), BEACON_COLOR, "#cfcfcf"]) {
-      const m = el("marker", {
-        id: `arrow-${color.slice(1)}`, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 9, markerHeight: 9,
-        markerUnits: "userSpaceOnUse", orient: "auto-start-reverse",
-      });
-      m.append(el("path", { d: "M0,0 L10,5 L0,10 z", fill: color }));
-      defs.append(m);
-    }
-    svg.append(defs);
+    svg.append(arrowDefs());
 
     // inputs, entering the normal crafters from the left
     const inLines = pu.inputs.map((inp) => ({
@@ -279,7 +339,7 @@
     const beaconY = 8 + inH + 26, beaconH = 32;
     const craftY = hasBeacons ? beaconY + beaconH + 34 : 8 + inH + 34;
     const recY = craftY + boxH + 180;
-    const bottom = recY + boxH + (kind === "decay" ? 70 : 20);
+    const bottom = recY + boxH + 20;
     edge(svg, `M${x0 - 16},${8 + inH} V${craftY + boxH / 2} H${colX(0) - 2}`, "#cfcfcf", 2, "Normal-quality inputs");
 
     // boxes
@@ -289,7 +349,7 @@
       const x = colX(i);
       machineBox(svg, x, craftY, colW, boxH, t, row.machine, craftModules, whole(crafters[i]), crafters[i],
         `${fmt(pu.crafts[i] * flow)} crafts${unit}`, crafters[i] < 1e-9);
-      if (!(kind !== "extract" && i === top)) {   // self/decay loops keep legendary items
+      if (!(kind === "self" && i === top)) {   // a self loop keeps its legendary items
         machineBox(svg, x, recY, colW, boxH, t, "recycler", recModules, whole(recyclers[i]), recyclers[i],
           `${fmt(pu.recycled[i] * flow)} items${unit} in`, recyclers[i] < 1e-9);
       }
@@ -317,14 +377,13 @@
     const width = (v) => 1 + 5 * Math.sqrt(v / maxFlow);
     const outPortX = (x, t) => x + 10 + t * 11;              // bottom/left ports, by target tier
     const inPortX = (x, s) => x + colW - 54 + s * 11;         // top/right ports, by source tier
-    const what = kind === "extract" || kind === "self" ? "ingredient sets" : "items";
 
     pu.craft_edges.forEach((targets, s) => targets.forEach((v, t) => {
       if (v < maxFlow * 1e-6) return;
       const color = TIER_COLORS[tiers[t]];
       const tip = `${display(tiers[s])} ${machine}s → ${tiers[t]} ${display(row.name)}: ${fmt(v * flow)}${unit}`;
       const sx = outPortX(colX(s), t), sy = craftY + boxH;
-      if (kind !== "extract" && t === top) {
+      if (kind === "self" && t === top) {
         edge(svg, hCurve(sx, sy, outX - 2, outPort(s), 50), color, width(v), `${tip} (kept)`);
       } else {
         edge(svg, vCurve(sx, sy, outPortX(colX(t), s), recY - 2), color, width(v), tip);
@@ -334,15 +393,10 @@
     pu.recycle_edges.forEach((targets, s) => targets.forEach((v, t) => {
       if (v < maxFlow * 1e-6) return;
       const color = TIER_COLORS[tiers[t]];
-      const tip = `${display(tiers[s])} recyclers → ${tiers[t]} ${what}: ${fmt(v * flow)}${unit}`;
+      const tip = `${display(tiers[s])} recyclers → ${tiers[t]} ingredient sets: ${fmt(v * flow)}${unit}`;
       const x = colX(s);
-      if (t === top && kind !== "self") {
+      if (t === top && kind === "extract") {
         edge(svg, hCurve(inPortX(x, t), recY, outX - 2, outPort(s), -50), color, width(v), `${tip} (output)`);
-      } else if (kind === "decay") {
-        // recycling gives the item itself back: into the recyclers again, drawn below the row
-        const sx = outPortX(x, t), tx = inPortX(colX(t), s), y = recY + boxH;
-        const dip = t === s ? 34 : 48;
-        edge(svg, `M${sx},${y} C${sx},${y + dip} ${tx},${y + dip} ${tx},${y + 2}`, color, width(v), tip);
       } else {
         edge(svg, vCurve(inPortX(x, t), recY, inPortX(colX(t), s), craftY + boxH + 2), color, width(v), tip);
       }
@@ -352,6 +406,101 @@
       "Line colour = quality of what flows, width = amount; hover a line for its rate. Grey outputs are by-products.",
       { fill: "#9c9a96" });
     svg.setAttribute("viewBox", `0 0 ${W} ${bottom + 14}`);
+  }
+
+  // Recycle-only loop: one crafter stage, then ONE shared recycler area whose output loops
+  // back into itself (recyclers switch recipe by what's inserted, so nobody splits them per
+  // quality); only legendary leaves the loop.
+  function renderDecayFlow(row, pu, crafters, recyclers, flow, unit) {
+    const svg = document.getElementById("plan-flow");
+    svg.replaceChildren();
+    const tiers = data.tiers, top = tiers.length - 1;
+    const W = 1060, x0 = 40, colW = 136, boxH = 74, outW = 220;
+    const colSum = (edges, t) => sum(edges.map((targets) => targets[t]));
+    svg.append(arrowDefs());
+
+    const inLines = pu.inputs.map((inp) => ({
+      rate: fmt(inp.rate * flow) + unit, name: inp.name, color: "#c2c2c2",
+      note: inp.type === "fluid" ? "fluid, every craft" : "normal",
+    }));
+    const inH = listBox(svg, x0 - 24, 8, 3 * colW + 64, "Inputs", inLines);
+    const craftY = 8 + inH + 34;
+    const poolX = x0 + colW + 120, poolW = 300, poolY = craftY + boxH + 110;
+    const loopDepth = 30 + top * 16;
+    const outX = W - 16 - outW, outY = craftY;
+
+    edge(svg, `M${x0 - 16},${8 + inH} V${craftY + boxH / 2} H${x0 - 2}`, "#cfcfcf", 2, "Normal-quality inputs");
+    machineBox(svg, x0, craftY, colW, boxH, "normal", row.machine,
+      [["quality-module-3", row.n_qual], ["productivity-module-3", row.n_prod]],
+      whole(crafters[0]), crafters[0], `${fmt(pu.crafts[0] * flow)} crafts${unit}`, false);
+
+    // the shared recycler area
+    const g = el("g", {});
+    g.append(el("rect", { x: poolX, y: poolY, width: poolW, height: boxH, fill: "#242324", stroke: "#cfcfcf", "stroke-width": 2 }));
+    g.append(el("rect", { x: poolX + 1, y: poolY + 1, width: poolW - 2, height: 18, fill: "#cfcfcf", opacity: 0.15 }));
+    text(g, poolX + 8, poolY + 14, "RECYCLERS · ONE SHARED AREA, ALL QUALITIES", { "font-size": 10, "font-weight": 700, fill: "#ffe6c0" });
+    if (icon(g, "quality-module-3", poolX + poolW - 34, poolY + 3, 14)) {
+      text(g, poolX + poolW - 4, poolY + 14, `×${row.recycler_slots}`, { "text-anchor": "end", "font-size": 10, "font-weight": 700, fill: "#fff" });
+    }
+    const hasIcon = icon(g, "recycler", poolX + 8, poolY + 23, 28);
+    text(g, poolX + (hasIcon ? 42 : 8), poolY + 43, `${whole(sum(recyclers))} ×`, { "font-size": 18, "font-weight": 700, fill: "#fff" });
+    text(g, poolX + poolW - 8, poolY + 42, `(${fmt(sum(recyclers))})`, { "text-anchor": "end", "font-size": 11, fill: "#9c9a96" });
+    text(g, poolX + 8, poolY + boxH - 8, `${fmt(sum(pu.recycled) * flow)} items${unit} in, all qualities`, { "font-size": 11, fill: "#d6d3ce" });
+    svg.append(g);
+
+    const outLines = pu.outputs.map((o) => ({ rate: fmt(o.rate * flow) + unit, name: o.name, color: TIER_COLORS.legendary, note: "" }));
+    const outH = listBox(svg, outX, outY, outW, "Legendary output", outLines);
+
+    const all = [...pu.craft_edges[0], ...tiers.map((_, t) => colSum(pu.recycle_edges, t))];
+    const maxFlow = Math.max(...all, 1e-12);
+    const width = (v) => 1.5 + 6 * Math.sqrt(v / maxFlow);
+    const rateLabel = (x, y, v, color, anchor = "middle") =>
+      text(svg, x, y, `${fmt(v * flow)}${unit}`, { "text-anchor": anchor, "font-size": 11, "font-weight": 700, fill: color });
+
+    // crafter -> recyclers, one line per quality rolled; legendary goes straight out
+    pu.craft_edges[0].forEach((v, t) => {
+      if (v < maxFlow * 1e-6) return;
+      const color = TIER_COLORS[tiers[t]];
+      const sx = x0 + 14 + t * 12, sy = craftY + boxH;
+      const tip = `${display(row.machine)}s → ${tiers[t]} ${display(row.name)}: ${fmt(v * flow)}${unit}`;
+      if (t === top) {
+        edge(svg, `M${x0 + colW},${craftY + 20} C${x0 + colW + 200},${craftY + 20} ${outX - 120},${outY + outH / 2} ${outX - 2},${outY + outH / 2}`,
+          color, width(v), `${tip} (kept)`);
+        rateLabel(x0 + colW + 10, craftY + 14, v, color, "start");
+        return;
+      }
+      const tx = poolX + 20 + t * 22;
+      edge(svg, vCurve(sx, sy, tx, poolY - 2), color, width(v), tip);
+      rateLabel(tx + 4, poolY - 8 - (top - t) * 13, v, color, "start");
+    });
+
+    // recyclers -> themselves: nested loops under the box, one per quality
+    tiers.forEach((t, i) => {
+      const v = colSum(pu.recycle_edges, i);
+      if (v < maxFlow * 1e-6) return;
+      const color = TIER_COLORS[t];
+      const tip = `Recyclers → ${t} ${display(row.name)}: ${fmt(v * flow)}${unit}`;
+      if (i === top) {
+        const sx = poolX + poolW, sy = poolY + boxH / 2;
+        edge(svg, `M${sx},${sy} C${sx + 160},${sy} ${outX - 120},${outY + outH / 2 + 10} ${outX - 2},${outY + outH / 2 + 10}`,
+          color, width(v), `${tip} (output)`);
+        rateLabel(sx + 8, sy - 6, v, color, "start");
+        return;
+      }
+      const inset = 34 + (top - 1 - i) * 26;        // outer loop = normal, inner = epic
+      const depth = 24 + (top - i) * 16;
+      const lx = poolX + poolW - inset, rx = poolX + poolW + 20 + (top - i) * 14;
+      const y = poolY + boxH;
+      edge(svg, `M${lx},${y} V${y + depth - 10} Q${lx},${y + depth} ${lx + 10},${y + depth} H${rx - 10} ` +
+        `Q${rx},${y + depth} ${rx},${y + depth - 10} V${poolY + 10} H${poolX + poolW + 2}`, color, width(v), tip);
+      rateLabel((lx + rx) / 2, y + depth - 5, v, color);
+    });
+
+    const bottom = poolY + boxH + loopDepth + 40;
+    text(svg, x0 - 24, bottom,
+      "Everything below legendary goes back into the same recyclers until it rolls legendary. Hover a line for its rate.",
+      { fill: "#9c9a96" });
+    svg.setAttribute("viewBox", `0 0 ${W} ${bottom + 10}`);
   }
 
   // ---------- initial selection ----------

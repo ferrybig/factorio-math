@@ -54,8 +54,9 @@ def find_game_dir(explicit=None):
 
 def resolve(path, data_dir):
     """'__mod__/rest' -> the file in the game's data folder. Falls back to the same path in
-    any other bundled mod, since files move between game versions (e.g. the recycler's
-    icons went from __quality__ to __recycler__) and the dump may be older than the game."""
+    any other bundled mod, since files move between game versions (Factorio 2.1 split the
+    recycler out of __quality__ into its own __recycler__ mod) and the dump may be older
+    than the game."""
     m = re.match(r"__([\w-]+)__/(.*)", path)
     if not m:
         return None

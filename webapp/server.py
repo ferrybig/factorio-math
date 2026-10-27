@@ -50,7 +50,8 @@ def icon_subset(rows, item):
     """The sheet positions the planner's flowchart needs, so the page doesn't embed all of them."""
     if not ICON_SHEET:
         return None
-    names = {item, "recycler", "beacon", "quality-module-3", "productivity-module-3", "speed-module-3"}
+    names = {item, "recycler", "beacon", "quality-module-3", "productivity-module-3", "speed-module-3",
+             "transport-belt", "fast-transport-belt", "express-transport-belt", "turbo-transport-belt"}
     names.update("quality-" + t for t in svc.TIERS)
     for r in rows:
         names.update([r["name"], r["machine"]])
@@ -65,14 +66,14 @@ templates.globals["icon"] = icon_markup
 # The four comparison bars on the ranking table. Every value is "per 1 legendary item/s",
 # so only the ratio between candidates matters -- see bar_rows().
 METRICS = [
-    dict(key="input", label="Input", unit="normal input per legendary",
+    dict(key="input", label="Resource efficiency", unit="normal input per legendary",
          help="Normal-quality input consumed per legendary output. Ingredient loops count the "
               "item itself; self loops count whole ingredient sets."),
-    dict(key="area", label="Area", unit="tiles per legendary/s",
+    dict(key="area", label="Area efficiency", unit="tiles per legendary/s",
          help="Rough floor space incl. beacons and the host planet's size penalty."),
-    dict(key="power", label="Power", unit="MW per legendary/s",
+    dict(key="power", label="Power efficiency", unit="MW per legendary/s",
          help="Electric power of crafters, recyclers and beacons."),
-    dict(key="quality_modules", label="Quality modules", unit="modules per legendary/s",
+    dict(key="quality_modules", label="Quality modules efficiency", unit="modules per legendary/s",
          help="Quality modules in crafters and recyclers."),
 ]
 
@@ -171,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
         rows = result["rows"]
         return self.render("item.html", item=item, options=options, rows=rows,
                            bars=bar_rows(rows), dominated=dominated_by(rows), metrics=METRICS,
-                           tiers=svc.TIERS, tier_multiplier=svc.TIER_MULTIPLIER,
+                           tiers=svc.TIERS, tier_multiplier=svc.TIER_MULTIPLIER, belts=self.service.belts(),
                            icon_data=icon_subset(rows, item), items=self.service.items())
 
     def redirect_to_item(self, item, query):
