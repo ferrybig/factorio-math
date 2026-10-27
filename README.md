@@ -55,6 +55,14 @@ tier, totals, and a flowchart. The planner state is kept in the URL, so links ca
   HTTP server). Also serves `/api/<item>.json` with the raw cached analysis.
 - `webapp/templates/`, `webapp/static/` — views; `planner.js` scales the per-unit numbers
   to the requested rate and building quality in the browser.
+- `webapp/icons.py` — builds a sprite sheet of game icons from your local Factorio install
+  (like Kirk McDonald's calculator does), into `webapp/static/icons/` (gitignored — it's
+  Wube's art). The server builds it on startup if it's missing and it finds the game in a
+  usual Steam folder; otherwise pass `--game-dir` or set `FACTORIO_DIR`. Rebuild after a
+  game update with `python3 -m webapp.icons`. Needs Pillow; without it the UI has no icons.
+
+Loops greyed out in the ranking are beaten by another loop on all four bars (input, area,
+power, quality modules), so they're never the right choice.
 
 ## Usage
 
@@ -120,10 +128,14 @@ For every candidate it also reports:
   cryogenic plant, max 2 for an electromagnetic plant, because Aquilo's own mechanics make
   tight beacon packing impractical there), and a fixed footprint+infrastructure tile
   allowance per machine type.
-- Power is a rough electric-only estimate: each machine's base usage, +80% per productivity
-  module, the speed beacons' consumption penalty, and 3 shared beacons per beaconed crafter
-  (`BEACONS_PER_MACHINE`, from `beacon_tool.py`'s row layouts). Burner machines (biochamber)
-  aren't counted. `--w-power` (MW at 60/s) is 0 by default, so it doesn't change the ranking.
+- Power is a rough estimate: each machine's base usage, +80% per productivity module, the
+  speed beacons' consumption penalty, and 3 shared beacons per beaconed crafter
+  (`BEACONS_PER_MACHINE`, from `beacon_tool.py`'s row layouts). A biochamber's nutrient fuel
+  counts as power at 500kW × 1.2 for spoilage (`BURNER_SPOILAGE_FACTOR`), which roughly
+  offsets the idle drain that isn't counted for electric machines. `--w-power` (MW at 60/s)
+  is 0 by default, so it doesn't change the ranking.
+- "Recycle only" loops (recycling the item gives back the item itself, e.g. tungsten-plate)
+  are modelled as one craft followed by repeated recycling of everything below legendary.
 - The planet/import tagging is a one-ingredient-level-deep keyword scan, not a recursive
   supply-chain trace — intermediate items whose own recipe needs a planet-exclusive
   ingredient (like carbon-fiber needing Gleba's yumako-mash) only get caught if they're

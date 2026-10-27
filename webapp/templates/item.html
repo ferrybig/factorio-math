@@ -4,7 +4,7 @@
 {% block content %}
 <section class="window">
   <h1 class="window-title">
-    <span>Legendary <span class="q-legendary">{{ item|display }}</span></span>
+    <span class="title-item">{{ icon(item, 32) }}<span>Legendary <span class="q-legendary">{{ item|display }}</span></span></span>
     <span class="drag" aria-hidden="true"></span>
     <form class="title-search" action="/" method="get" role="search">
       <input class="textfield textfield-small" name="item" list="item-list" placeholder="Other item…"
@@ -36,47 +36,49 @@
     <ol class="ranking">
       {% for r in rows %}
       {% set i = loop.index0 %}
-      <li class="rank-row" data-index="{{ i }}">
+      <li class="rank-row{% if dominated[i] is not none %} dominated{% endif %}" data-index="{{ i }}">
         <span class="rank-no">{{ loop.index }}</span>
         <div class="rank-loop">
           <div class="rank-name">
-            {{ r.name|display }}
+            {{ icon(r.name, 24) }}{{ r.name|display }}
             {% if r.mode == "ingredient" %}
             <span class="badge badge-extract" title="Craft {{ r.name|display }} from {{ item|display }} and recycle it, at every quality, to extract legendary {{ item|display }}">extract</span>
+            {% elif r.per_unit.kind == "decay" %}
+            <span class="badge badge-decay" title="Recycling {{ item|display }} gives back {{ item|display }} itself: craft once, then recycle the non-legendary ones over and over">recycle only</span>
             {% else %}
             <span class="badge badge-self" title="Craft {{ item|display }} itself and recycle everything below legendary">self loop</span>
             {% endif %}
           </div>
           <div class="rank-meta">
-            {{ r.machine|display }} · {{ r.n_qual }}×Q{% if r.n_prod %} {{ r.n_prod }}×P{% endif %}
+            {{ icon(r.machine, 16) }}{{ r.machine|display }} · {{ r.n_qual }}×Q{% if r.n_prod %} {{ r.n_prod }}×P{% endif %}
             · {{ r.host }}{% if r.imports %} · imports {{ r.imports|join(", ") }}{% endif %}
           </div>
-          {% if r.tags %}<div class="rank-tags">{% for t in r.tags %}<span class="tag">{{ t|lower }}</span>{% endfor %}</div>{% endif %}
+          {% if r.tags or dominated[i] is not none %}<div class="rank-tags">
+            {% for t in r.tags %}<span class="tag">{{ t|lower }}</span>{% endfor %}
+            {% if dominated[i] is not none %}<span class="tag tag-dominated" title="#{{ dominated[i] + 1 }} needs no more input, area, power or quality modules than this loop, and less of at least one">beaten by #{{ dominated[i] + 1 }}</span>{% endif %}
+          </div>{% endif %}
         </div>
         {% for m in metrics %}
         {% set b = bars[i][m.key] %}
         <div class="metric" data-label="{{ m.label }}"
-             title="{{ m.label }}: {{ b.value|num if b else 'not modelled' }} {{ m.unit }}{% if b %} ({{ '%.1f'|format(b.factor) }}× the best){% endif %}">
-          {% if b %}
-          {% set tone = "good" if b.factor < 1.05 else ("ok" if b.fill < 0.35 else ("meh" if b.fill < 0.7 else "bad")) %}
-          <div class="bar"><div class="bar-fill tone-{{ tone }}" style="width: {{ '%.1f'|format(b.fill * 100) }}%"></div></div>
+             title="{{ m.label }}: {{ b.value|num }} {{ m.unit }} ({{ '%.2f'|format(b.factor) }}× the best)">
+          {% set tone = "good" if b.fill > 0.95 else ("ok" if b.fill >= 0.5 else ("meh" if b.fill >= 0.2 else "bad")) %}
+          <div class="bar"><div class="bar-fill tone-{{ tone }}" style="width: {{ '%.1f'|format([b.fill * 100, 1.5]|max) }}%"></div></div>
           <div class="bar-label">{% if b.factor < 1.005 %}best{% else %}×{{ b.factor|num }}{% endif %}</div>
-          {% else %}
-          <div class="bar bar-empty"></div><div class="bar-label">n/a</div>
-          {% endif %}
         </div>
         {% endfor %}
         <div class="rank-action">
-          {% if r.per_unit %}<button class="btn btn-small" type="button" data-plan="{{ i }}">Plan</button>{% endif %}
+          <button class="btn btn-small" type="button" data-plan="{{ i }}">Plan</button>
         </div>
       </li>
       {% endfor %}
     </ol>
   </div>
   <p class="note">
-    Bars compare the loops per legendary item: shorter is better, log scale, ×N is how many times the
-    best loop's need. Hover a bar for the number. Area and module counts assume normal-quality buildings
-    and 8 legendary speed beacons on all-productivity crafters.
+    Bars compare the loops per legendary item: a full bar is the best loop, ×N means N times the best
+    loop's need (bar filled 1/N). Hover a bar for the number. Greyed-out loops are beaten on every
+    bar by another loop. Area and module counts assume normal-quality buildings and 8 legendary speed
+    beacons on all-productivity crafters.
   </p>
 </section>
 
@@ -104,6 +106,6 @@
   <p class="note" id="plan-note"></p>
 </section>
 
-<script id="loop-data" type="application/json">{{ {"item": item, "rows": rows, "tiers": tiers, "tierMultiplier": tier_multiplier}|tojson }}</script>
+<script id="loop-data" type="application/json">{{ {"item": item, "rows": rows, "tiers": tiers, "tierMultiplier": tier_multiplier, "icons": icon_data}|tojson }}</script>
 {% endblock %}
 {% block scripts %}<script src="/static/planner.js"></script>{% endblock %}

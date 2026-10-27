@@ -6,6 +6,7 @@
   const TIER_COLORS = {
     normal: "#c2c2c2", uncommon: "#4ccf63", rare: "#4a9cf0", epic: "#bd5cf0", legendary: "#ffa53a",
   };
+  const BEACON_COLOR = "#7fc4ff";
   const SVG_NS = "http://www.w3.org/2000/svg";
 
   const planner = document.getElementById("planner");
@@ -18,6 +19,7 @@
   const display = (name) => name.replace(/-/g, " ").replace(/^./, (c) => c.toUpperCase());
   const whole = (x) => (x < 1e-9 ? 0 : Math.ceil(x - 1e-9));
   const sum = (xs) => xs.reduce((a, b) => a + b, 0);
+  const clip = (text, n) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
 
   function fmt(x) {
     if (!isFinite(x)) return "–";
@@ -33,6 +35,17 @@
     if (watts >= 1e9) return [(watts / 1e9).toFixed(2), "GW"];
     if (watts >= 1e6) return [fmt(watts / 1e6), "MW"];
     return [fmt(watts / 1e3), "kW"];
+  }
+
+  // ---------- icons (sprite sheet built from the local game install, may be absent) ----------
+  const sheet = data.icons;
+
+  function iconHtml(name, size) {
+    const pos = sheet && sheet.icons[name];
+    if (!pos) return "";
+    const k = size / sheet.cell;
+    return `<span class="icon" title="${display(name)}" style="width:${size}px;height:${size}px;` +
+      `background-position:-${pos[0] * k}px -${pos[1] * k}px;background-size:${sheet.width * k}px ${sheet.height * k}px"></span>`;
   }
 
   // ---------- state <-> URL ----------
@@ -51,7 +64,7 @@
   }
 
   function select(i, scroll, save = true) {
-    if (!data.rows[i] || !data.rows[i].per_unit) return;
+    if (!data.rows[i]) return;
     pick = i;
     rowEls.forEach((el, j) => {
       el.classList.toggle("selected", j === i);
@@ -68,9 +81,9 @@
   [rateEl, perEl, bqEl].forEach((el) => el.addEventListener("input", () => { render(); saveState(); }));
 
   // ---------- rendering ----------
-  function card(label, value, sub) {
+  function card(label, value, sub, icon = "") {
     return `<div class="card"><div class="card-label">${label}</div>` +
-      `<div class="card-value">${value}</div>${sub ? `<div class="card-sub">${sub}</div>` : ""}</div>`;
+      `<div class="card-value">${icon}${value}</div>${sub ? `<div class="card-sub">${sub}</div>` : ""}</div>`;
   }
 
   function render() {
@@ -84,29 +97,36 @@
 
     const crafters = pu.craft_machines.map((x) => x * k);
     const recyclers = pu.recycle_machines.map((x) => x * k);
-    const craftersWhole = crafters.map(whole);
-    const recyclersWhole = recyclers.map(whole);
-    const nCrafters = sum(craftersWhole);
-    const nRecyclers = sum(recyclersWhole);
+    // beacons are shared per crafter, so split them over the tiers like the crafters
+    const totalCrafters = sum(crafters);
+    const beacons = crafters.map((x) => (totalCrafters ? pu.beacons * k * x / totalCrafters : 0));
+    const nCrafters = sum(crafters.map(whole));
+    const nRecyclers = sum(recyclers.map(whole));
+    const nBeacons = sum(beacons.map(whole));
     const qualityModules = nCrafters * row.n_qual + nRecyclers * row.recycler_slots;
-    const beacons = whole(pu.beacons * k);
     const [power, powerUnit] = fmtPower(pu.power_w * k);
+    const kindName = { extract: "extraction loop", self: "self loop", decay: "recycle-only loop" }[pu.kind];
 
     document.getElementById("plan-title").innerHTML =
-      `Build plan: <span class="q-legendary">${display(row.name)}</span> ${row.mode === "ingredient" ? "extraction" : "self"} loop`;
+      `Build plan: <span class="q-legendary">${display(row.name)}</span> ${kindName}`;
 
-    let cards = card("Crafting machines", fmt(nCrafters), `${display(row.machine)} · exact ${fmt(sum(crafters))}`);
-    cards += card("Recyclers", fmt(nRecyclers), `exact ${fmt(sum(recyclers))}`);
+    let cards = card("Crafting machines", fmt(nCrafters), `${display(row.machine)} · exact ${fmt(totalCrafters)}`, iconHtml(row.machine, 24));
+    cards += card("Recyclers", fmt(nRecyclers), `exact ${fmt(sum(recyclers))}`, iconHtml("recycler", 24));
     cards += card("Quality modules", fmt(qualityModules),
-      `${row.n_qual} per crafter, ${row.recycler_slots} per recycler`);
-    if (row.n_prod) cards += card("Productivity modules", fmt(nCrafters * row.n_prod), `${row.n_prod} per crafter`);
-    if (beacons) cards += card("Beacons", fmt(beacons), `${pu.beacons_per_machine} reach each crafter`);
-    cards += card("Power", `${power} ${powerUnit}`, row.machine_electric ? "electric, at full load" : "recyclers + beacons; crafters burn fuel");
+      `${row.n_qual} per crafter, ${row.recycler_slots} per recycler`, iconHtml("quality-module-3", 24));
+    if (row.n_prod) {
+      cards += card("Productivity modules", fmt(nCrafters * row.n_prod), `${row.n_prod} per crafter`, iconHtml("productivity-module-3", 24));
+    }
+    if (nBeacons) {
+      cards += card("Beacons", fmt(nBeacons), `2 speed modules each, ${pu.beacons_per_machine} reach each crafter`, iconHtml("beacon", 24));
+    }
+    cards += card("Power", `${power} ${powerUnit}`,
+      row.machine_electric ? "at full load" : `incl. ${display(row.machine)} fuel (+20% for spoilage)`);
     cards += card("Area", `~${fmt(pu.size * row.size_penalty * k)}`, `tiles · ${row.host}`);
     document.getElementById("plan-summary").innerHTML = cards;
 
     renderTable(row, pu, crafters, recyclers, flow, unit);
-    renderFlow(row, pu, crafters, recyclers, flow, unit);
+    renderFlow(row, pu, crafters, recyclers, beacons, flow, unit);
 
     const bq = bqEl.value;
     document.getElementById("plan-note").textContent =
@@ -119,10 +139,11 @@
 
   function renderTable(row, pu, crafters, recyclers, flow, unit) {
     const exact = (x) => (x > 0 ? `<span class="exact">${fmt(x)}</span>` : "");
+    const back = pu.kind === "decay" ? "Items back" : "Sets back";
     let html = `<thead><tr><th>Quality</th><th>${display(row.machine)}s</th><th>Crafts${unit}</th>` +
-      `<th>Items made${unit}</th><th>Recyclers</th><th>Recycled${unit}</th><th>Sets back${unit}</th></tr></thead><tbody>`;
+      `<th>Items made${unit}</th><th>Recyclers</th><th>Recycled${unit}</th><th>${back}${unit}</th></tr></thead><tbody>`;
     data.tiers.forEach((t, i) => {
-      html += `<tr><td class="q-${t}">${display(t)}</td>` +
+      html += `<tr><td class="q-${t}">${iconHtml(`quality-${t}`, 16)} ${display(t)}</td>` +
         `<td>${whole(crafters[i])}${exact(crafters[i])}</td>` +
         `<td>${fmt(pu.crafts[i] * flow)}</td><td>${fmt(pu.items[i] * flow)}</td>` +
         `<td>${whole(recyclers[i])}${exact(recyclers[i])}</td>` +
@@ -143,119 +164,198 @@
     return node;
   }
 
-  function arrow(svg, x1, y1, x2, y2, opts = {}) {
-    svg.append(el("path", {
-      d: `M${x1},${y1} L${x2},${y2}`, stroke: opts.color || "#cfcfcf", "stroke-width": opts.width || 2,
-      fill: "none", "marker-end": "url(#arrowhead)", "stroke-dasharray": opts.dashed ? "4 4" : "none",
-      opacity: opts.opacity || 1,
-    }));
+  function text(parent, x, y, str, attrs = {}) {
+    parent.append(el("text", { x, y, "font-size": 12, fill: "#e8e8e8", ...attrs }, str));
   }
 
-  function label(svg, x, y, text, anchor = "start", color = "#e8e8e8") {
-    svg.append(el("text", { x, y, "text-anchor": anchor, "font-size": 12, fill: color }, text));
+  // nested <svg> viewing one cell of the sprite sheet
+  function icon(parent, name, x, y, size) {
+    const pos = sheet && sheet.icons[name];
+    if (!pos) return false;
+    const s = el("svg", { x, y, width: size, height: size, viewBox: `${pos[0]} ${pos[1]} ${sheet.cell} ${sheet.cell}` });
+    s.append(el("image", { href: sheet.url, width: sheet.width, height: sheet.height }));
+    parent.append(s);
+    return true;
   }
+
+  function edge(parent, d, color, width, tooltip, dashed) {
+    const path = el("path", {
+      d, stroke: color, "stroke-width": width, fill: "none", class: "edge",
+      "marker-end": `url(#arrow-${color.slice(1)})`, "stroke-dasharray": dashed ? "5 4" : "none",
+    });
+    if (tooltip) path.append(el("title", {}, tooltip));
+    parent.append(path);
+  }
+
+  const vCurve = (sx, sy, tx, ty) => {
+    const dy = (ty - sy) / 2;
+    return `M${sx},${sy} C${sx},${sy + dy} ${tx},${ty - dy} ${tx},${ty}`;
+  };
+  const hCurve = (sx, sy, tx, ty, bend) =>
+    `M${sx},${sy} C${sx},${sy + bend} ${tx - 70},${ty} ${tx},${ty}`;
 
   function listBox(svg, x, y, w, title, lines) {
-    const h = 26 + lines.length * 17;
+    const h = 28 + lines.length * 20;
     svg.append(el("rect", { x, y, width: w, height: h, fill: "#313031", stroke: "#000", "stroke-width": 1 }));
-    svg.append(el("text", { x: x + 10, y: y + 17, "font-size": 13, "font-weight": 700, fill: "#ffe6c0" }, title));
-    lines.forEach(([rate, name, color, note], i) => {
-      const ty = y + 36 + i * 17;
-      svg.append(el("text", { x: x + 70, y: ty, "text-anchor": "end", "font-size": 13, "font-weight": 700, fill: color }, rate));
-      svg.append(el("text", { x: x + 78, y: ty, "font-size": 13, fill: color }, name));
-      if (note) svg.append(el("text", { x: x + w - 8, y: ty, "text-anchor": "end", "font-size": 11, fill: "#9c9a96" }, note));
+    text(svg, x + 10, y + 18, title, { "font-size": 13, "font-weight": 700, fill: "#ffe6c0" });
+    lines.forEach(({ rate, name, color, note }, i) => {
+      const ty = y + 40 + i * 20;
+      text(svg, x + 64, ty, rate, { "text-anchor": "end", "font-size": 13, "font-weight": 700, fill: color });
+      const hasIcon = icon(svg, name, x + 70, ty - 13, 16);
+      const chars = Math.floor((w - 100 - (note ? 100 : 0)) / 7);   // ~7px per character at 13px
+      text(svg, x + (hasIcon ? 90 : 72), ty, clip(display(name), chars), { "font-size": 13, fill: color });
+      if (note) text(svg, x + w - 8, ty, note, { "text-anchor": "end", "font-size": 11, fill: "#9c9a96" });
     });
     return h;
   }
 
-  function machineBox(svg, x, y, w, h, tier, count, exact, name, faded) {
-    const g = el("g", { opacity: faded ? 0.35 : 1 });
-    g.append(el("rect", { x, y, width: w, height: h, fill: "#242324", stroke: TIER_COLORS[tier], "stroke-width": 2 }));
-    g.append(el("rect", { x, y, width: w, height: 17, fill: TIER_COLORS[tier], opacity: 0.22 }));
-    g.append(el("text", { x: x + 8, y: y + 13, "font-size": 11, "font-weight": 700, fill: TIER_COLORS[tier] }, tier.toUpperCase()));
+  // header strip: quality icon + name, then the machine's modules (icon ×count)
+  function machineBox(svg, x, y, w, h, tier, machine, modules, count, exact, rateText, faded) {
+    const color = TIER_COLORS[tier];
+    const g = el("g", { opacity: faded ? 0.3 : 1 });
+    g.append(el("rect", { x, y, width: w, height: h, fill: "#242324", stroke: color, "stroke-width": 2 }));
+    g.append(el("rect", { x: x + 1, y: y + 1, width: w - 2, height: 18, fill: color, opacity: 0.2 }));
+    const hasQ = icon(g, `quality-${tier}`, x + 4, y + 3, 13);
+    text(g, x + (hasQ ? 20 : 6), y + 14, tier.toUpperCase(), { "font-size": 10, "font-weight": 700, fill: color });
+    let mx = x + w - 4;
+    for (const [name, n] of modules.slice().reverse()) {
+      if (!n) continue;
+      text(g, mx, y + 14, `×${n}`, { "text-anchor": "end", "font-size": 10, "font-weight": 700, fill: "#fff" });
+      mx -= 6 + 3 * String(n).length + 6;
+      if (!icon(g, name, mx - 13, y + 3, 14)) text(g, mx, y + 14, name.startsWith("quality") ? "Q" : "P", { "text-anchor": "end", "font-size": 10, fill: "#fff" });
+      mx -= 18;
+    }
     if (faded) {
-      g.append(el("text", { x: x + w / 2, y: y + 42, "text-anchor": "middle", "font-size": 12, fill: "#cfcfcf" }, "none"));
+      text(g, x + w / 2, y + 48, "none", { "text-anchor": "middle", fill: "#cfcfcf" });
     } else {
-      g.append(el("text", { x: x + 8, y: y + 38, "font-size": 18, "font-weight": 700, fill: "#fff" }, `${count} ×`));
-      g.append(el("text", { x: x + w - 8, y: y + 37, "text-anchor": "end", "font-size": 11, fill: "#9c9a96" }, `(${fmt(exact)})`));
-      g.append(el("text", { x: x + 8, y: y + 55, "font-size": 12, fill: "#d6d3ce" }, name));
+      const hasIcon = icon(g, machine, x + 6, y + 23, 28);
+      const tx = x + (hasIcon ? 40 : 8);
+      text(g, tx, y + 43, `${count} ×`, { "font-size": 18, "font-weight": 700, fill: "#fff" });
+      text(g, x + w - 6, y + 42, `(${fmt(exact)})`, { "text-anchor": "end", "font-size": 11, fill: "#9c9a96" });
+      text(g, x + 8, y + h - 8, rateText, { "font-size": 11, fill: "#d6d3ce" });
     }
     svg.append(g);
   }
 
-  function renderFlow(row, pu, crafters, recyclers, flow, unit) {
+  function beaconBox(svg, x, y, w, h, count) {
+    const g = el("g", {});
+    g.append(el("rect", { x, y, width: w, height: h, fill: "#1d2a36", stroke: BEACON_COLOR, "stroke-width": 1.5 }));
+    const hasIcon = icon(g, "beacon", x + 5, y + 4, h - 8);
+    text(g, x + (hasIcon ? h + 2 : 8), y + h / 2 + 5, hasIcon ? `${count} ×` : `${count} × beacon`,
+      { "font-size": 13, "font-weight": 700, fill: "#fff" });
+    if (icon(g, "speed-module-3", x + w - 34, y + 9, 14)) {
+      text(g, x + w - 6, y + 21, "×2", { "text-anchor": "end", "font-size": 10, "font-weight": 700, fill: "#fff" });
+    }
+    svg.append(g);
+  }
+
+  function renderFlow(row, pu, crafters, recyclers, beacons, flow, unit) {
     const svg = document.getElementById("plan-flow");
     svg.replaceChildren();
-    const W = 820, colW = 136, gap = 20, x0 = 24, boxH = 62, top = data.tiers.length - 1;
+    const tiers = data.tiers, top = tiers.length - 1;
+    const W = 1060, x0 = 40, colW = 136, gap = 20, boxH = 74, outW = 220;
     const colX = (i) => x0 + i * (colW + gap);
-    const extract = row.mode === "ingredient";
+    const kind = pu.kind;
+    const machine = display(row.machine);
 
     const defs = el("defs", {});
-    const marker = el("marker", { id: "arrowhead", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" });
-    marker.append(el("path", { d: "M0,0 L10,5 L0,10 z", fill: "#cfcfcf" }));
-    defs.append(marker);
+    for (const color of [...Object.values(TIER_COLORS), BEACON_COLOR, "#cfcfcf"]) {
+      const m = el("marker", {
+        id: `arrow-${color.slice(1)}`, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 9, markerHeight: 9,
+        markerUnits: "userSpaceOnUse", orient: "auto-start-reverse",
+      });
+      m.append(el("path", { d: "M0,0 L10,5 L0,10 z", fill: color }));
+      defs.append(m);
+    }
     svg.append(defs);
 
-    // inputs
-    const inputs = pu.inputs.map((inp) => [
-      fmt(inp.rate * flow) + unit, display(inp.name), "#c2c2c2",
-      inp.type === "fluid" ? "fluid, every craft" : "normal",
-    ]);
-    const inH = listBox(svg, x0, 8, 3 * colW + 2 * gap, "Inputs", inputs);
-    const craftY = 8 + inH + 46;
-    const recY = craftY + boxH + 84;
-    arrow(svg, colX(0) + 30, 8 + inH, colX(0) + 30, craftY - 2);
+    // inputs, entering the normal crafters from the left
+    const inLines = pu.inputs.map((inp) => ({
+      rate: fmt(inp.rate * flow) + unit, name: inp.name, color: "#c2c2c2",
+      note: inp.type === "fluid" ? "fluid, every craft" : "normal",
+    }));
+    const inH = listBox(svg, x0 - 24, 8, 3 * colW + 2 * gap + 24, "Inputs", inLines);
+    const hasBeacons = sum(beacons) > 1e-9;
+    const beaconY = 8 + inH + 26, beaconH = 32;
+    const craftY = hasBeacons ? beaconY + beaconH + 34 : 8 + inH + 34;
+    const recY = craftY + boxH + 180;
+    const bottom = recY + boxH + (kind === "decay" ? 70 : 20);
+    edge(svg, `M${x0 - 16},${8 + inH} V${craftY + boxH / 2} H${colX(0) - 2}`, "#cfcfcf", 2, "Normal-quality inputs");
 
-    data.tiers.forEach((t, i) => {
-      const x = colX(i), cx = x + colW / 2;
-      const craftFaded = crafters[i] < 1e-9;
-      const recFaded = recyclers[i] < 1e-9;
-      machineBox(svg, x, craftY, colW, boxH, t, whole(crafters[i]), crafters[i], display(row.machine), craftFaded);
-      const toOutput = !extract && i === top;   // self loop keeps legendary items
-      if (!toOutput) {
-        machineBox(svg, x, recY, colW, boxH, t, whole(recyclers[i]), recyclers[i], "Recycler", recFaded);
+    // boxes
+    const craftModules = [["quality-module-3", row.n_qual], ["productivity-module-3", row.n_prod]];
+    const recModules = [["quality-module-3", row.recycler_slots]];
+    tiers.forEach((t, i) => {
+      const x = colX(i);
+      machineBox(svg, x, craftY, colW, boxH, t, row.machine, craftModules, whole(crafters[i]), crafters[i],
+        `${fmt(pu.crafts[i] * flow)} crafts${unit}`, crafters[i] < 1e-9);
+      if (!(kind !== "extract" && i === top)) {   // self/decay loops keep legendary items
+        machineBox(svg, x, recY, colW, boxH, t, "recycler", recModules, whole(recyclers[i]), recyclers[i],
+          `${fmt(pu.recycled[i] * flow)} items${unit} in`, recyclers[i] < 1e-9);
       }
-      // items of this quality -> recyclers of this quality
-      if (!toOutput && pu.items[i] > 1e-12) {
-        arrow(svg, cx - 26, craftY + boxH, cx - 26, recY - 2);
-        label(svg, cx - 32, craftY + boxH + 30, fmt(pu.items[i] * flow), "end");
-        label(svg, cx - 32, craftY + boxH + 44, `items${unit}`, "end", "#9c9a96");
-      }
-      // ingredient sets of this quality -> crafters of this quality
-      if (!(extract && i === top) && pu.returned[i] > 1e-12) {
-        arrow(svg, cx + 26, recY, cx + 26, craftY + boxH + 2);
-        label(svg, cx + 32, craftY + boxH + 30, fmt(pu.returned[i] * flow));
-        label(svg, cx + 32, craftY + boxH + 44, `sets${unit}`, "start", "#9c9a96");
-      }
-      // part of every craft/recycle rolls a higher quality
-      if (i < top) {
-        const nx = colX(i + 1);
-        if (!(!extract && i + 1 === top)) arrow(svg, x + colW - 6, craftY + boxH, nx + 8, recY - 2, { dashed: true, width: 1, opacity: 0.5 });
-        if (!(extract && i + 1 === top)) arrow(svg, x + colW - 6, recY, nx + 8, craftY + boxH + 2, { dashed: true, width: 1, opacity: 0.5 });
+      if (hasBeacons && beacons[i] > 1e-9) {
+        beaconBox(svg, x, beaconY, colW, beaconH, whole(beacons[i]));
+        edge(svg, `M${x + colW / 2},${beaconY + beaconH} V${craftY - 2}`, BEACON_COLOR, 2,
+          `${whole(beacons[i])} beacons speed up the ${t} ${machine}s`, true);
       }
     });
 
-    // outputs
-    const outLines = pu.outputs.map((o) => [
-      fmt(o.rate * flow) + unit, display(o.name),
-      o.target ? TIER_COLORS.legendary : "#c2c2c2", o.target ? "legendary" : "legendary by-product",
-    ]);
-    const outY = recY + boxH + 46;
-    const outW = 3 * colW + 2 * gap;
-    const outX = colX(top) + colW - outW;
-    const outH = listBox(svg, outX, outY, outW, "Output", outLines);
-    const lx = colX(top) + colW / 2;
-    if (extract) arrow(svg, lx, recY + boxH, lx, outY - 2, { color: TIER_COLORS.legendary });
-    else arrow(svg, lx, craftY + boxH, lx, outY - 2, { color: TIER_COLORS.legendary });
+    // output, to the right between the two rows
+    const outLines = pu.outputs.map((o) => ({
+      rate: fmt(o.rate * flow) + unit, name: o.name,
+      color: o.target ? TIER_COLORS.legendary : "#c2c2c2", note: "",   // grey = by-product
+    }));
+    const outX = W - 16 - outW;
+    const outH = 28 + outLines.length * 20;
+    const outY = Math.max(craftY + boxH + 10, (craftY + boxH + recY) / 2 - outH / 2);
+    listBox(svg, outX, outY, outW, "Legendary output", outLines);
+    const outPort = (s) => outY + 12 + s * ((outH - 24) / top);
 
-    const legendY = outY + outH + 22;
-    label(svg, x0, legendY, "Solid arrows: flow per quality tier. Dashed: part of every craft and recycle rolls a higher quality.", "start", "#9c9a96");
-    svg.setAttribute("viewBox", `0 0 ${W} ${legendY + 10}`);
+    // quality-roll edges: width ~ sqrt(flow share), colour = quality of what flows
+    const all = [...pu.craft_edges.flat(), ...pu.recycle_edges.flat()];
+    const maxFlow = Math.max(...all, 1e-12);
+    const width = (v) => 1 + 5 * Math.sqrt(v / maxFlow);
+    const outPortX = (x, t) => x + 10 + t * 11;              // bottom/left ports, by target tier
+    const inPortX = (x, s) => x + colW - 54 + s * 11;         // top/right ports, by source tier
+    const what = kind === "extract" || kind === "self" ? "ingredient sets" : "items";
+
+    pu.craft_edges.forEach((targets, s) => targets.forEach((v, t) => {
+      if (v < maxFlow * 1e-6) return;
+      const color = TIER_COLORS[tiers[t]];
+      const tip = `${display(tiers[s])} ${machine}s → ${tiers[t]} ${display(row.name)}: ${fmt(v * flow)}${unit}`;
+      const sx = outPortX(colX(s), t), sy = craftY + boxH;
+      if (kind !== "extract" && t === top) {
+        edge(svg, hCurve(sx, sy, outX - 2, outPort(s), 50), color, width(v), `${tip} (kept)`);
+      } else {
+        edge(svg, vCurve(sx, sy, outPortX(colX(t), s), recY - 2), color, width(v), tip);
+      }
+    }));
+
+    pu.recycle_edges.forEach((targets, s) => targets.forEach((v, t) => {
+      if (v < maxFlow * 1e-6) return;
+      const color = TIER_COLORS[tiers[t]];
+      const tip = `${display(tiers[s])} recyclers → ${tiers[t]} ${what}: ${fmt(v * flow)}${unit}`;
+      const x = colX(s);
+      if (t === top && kind !== "self") {
+        edge(svg, hCurve(inPortX(x, t), recY, outX - 2, outPort(s), -50), color, width(v), `${tip} (output)`);
+      } else if (kind === "decay") {
+        // recycling gives the item itself back: into the recyclers again, drawn below the row
+        const sx = outPortX(x, t), tx = inPortX(colX(t), s), y = recY + boxH;
+        const dip = t === s ? 34 : 48;
+        edge(svg, `M${sx},${y} C${sx},${y + dip} ${tx},${y + dip} ${tx},${y + 2}`, color, width(v), tip);
+      } else {
+        edge(svg, vCurve(inPortX(x, t), recY, inPortX(colX(t), s), craftY + boxH + 2), color, width(v), tip);
+      }
+    }));
+
+    text(svg, x0 - 24, bottom + 4,
+      "Line colour = quality of what flows, width = amount; hover a line for its rate. Grey outputs are by-products.",
+      { fill: "#9c9a96" });
+    svg.setAttribute("viewBox", `0 0 ${W} ${bottom + 14}`);
   }
 
   // ---------- initial selection ----------
   const fromUrl = parseInt(params.get("pick"), 10);
-  const first = data.rows.findIndex((r) => r.per_unit);
-  if (params.has("pick") && data.rows[fromUrl]?.per_unit) select(fromUrl, false, false);
-  else if (first >= 0) select(first, false, false);
+  if (params.has("pick") && data.rows[fromUrl]) select(fromUrl, false, false);
+  else if (data.rows.length) select(0, false, false);
 })();

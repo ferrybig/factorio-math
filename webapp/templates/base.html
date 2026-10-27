@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="/static/style.css">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 </head>
-<body>
+<body{% if icon_sheet %} style="--icon-sheet: url('{{ icon_sheet.url }}')"{% endif %}>
   <header class="topbar">
     <a class="brand" href="/">
       <span class="brand-gear" aria-hidden="true"></span>

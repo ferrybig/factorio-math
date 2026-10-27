@@ -13,7 +13,6 @@ Options on /<item> and /api/<item>.json: ?modules=<tier>&research=<percent>
 """
 import argparse
 import json
-import math
 import mimetypes
 import os
 from http import HTTPStatus
@@ -21,7 +20,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, unquote
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+from markupsafe import Markup, escape
 
+from . import icons
 from . import service as svc
 
 WEB_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -30,6 +31,36 @@ STATIC_DIR = os.path.join(WEB_DIR, "static")
 templates = Environment(loader=FileSystemLoader(os.path.join(WEB_DIR, "templates")),
                         autoescape=select_autoescape())
 templates.filters["display"] = svc.display_name
+
+ICON_SHEET = None   # icons.load() result, set by serve(); None = no icons
+
+
+def icon_markup(name, size=32):
+    """<span> showing `name`'s icon from the sprite sheet, or nothing without a sheet."""
+    pos = ICON_SHEET and ICON_SHEET["icons"].get(name)
+    if not pos:
+        return Markup("")
+    k = size / ICON_SHEET["cell"]
+    style = (f"width:{size}px;height:{size}px;background-position:-{pos[0] * k:g}px -{pos[1] * k:g}px;"
+             f"background-size:{ICON_SHEET['width'] * k:g}px {ICON_SHEET['height'] * k:g}px")
+    return Markup(f'<span class="icon" style="{style}" title="{escape(svc.display_name(name))}"></span>')
+
+
+def icon_subset(rows, item):
+    """The sheet positions the planner's flowchart needs, so the page doesn't embed all of them."""
+    if not ICON_SHEET:
+        return None
+    names = {item, "recycler", "beacon", "quality-module-3", "productivity-module-3", "speed-module-3"}
+    names.update("quality-" + t for t in svc.TIERS)
+    for r in rows:
+        names.update([r["name"], r["machine"]])
+        names.update(x["name"] for x in r["per_unit"]["inputs"] + r["per_unit"]["outputs"])
+    found = {n: ICON_SHEET["icons"][n] for n in names if n in ICON_SHEET["icons"]}
+    return dict(url=ICON_SHEET["url"], cell=ICON_SHEET["cell"], width=ICON_SHEET["width"],
+                height=ICON_SHEET["height"], icons=found)
+
+
+templates.globals["icon"] = icon_markup
 
 # The four comparison bars on the ranking table. Every value is "per 1 legendary item/s",
 # so only the ratio between candidates matters -- see bar_rows().
@@ -48,33 +79,37 @@ METRICS = [
 
 def metric_values(row):
     pu = row["per_unit"]
-    if pu is None:   # decay loop: only the ratio is known
-        return dict(input=row["ratio"], area=None, power=None, quality_modules=None)
     return dict(input=row["ratio"], area=pu["size"] * row["size_penalty"],
                 power=pu["power_w"] / 1e6, quality_modules=pu["quality_modules"])
 
 
 def bar_rows(rows):
-    """Per row and metric: value, factor vs the best candidate, and a bar fill (0..1) on a
-    log scale between the best and worst candidate -- the spread between loops is often
-    several orders of magnitude, which a linear bar would flatten to nothing."""
+    """Per row and metric: value, factor vs the best candidate (how many times its need),
+    and a bar fill of best/value -- larger is better, the best loop gets a full bar."""
     values = [metric_values(r) for r in rows]
     out = [{} for _ in rows]
     for m in METRICS:
-        known = [v[m["key"]] for v in values if v[m["key"]] is not None and v[m["key"]] > 0]
-        lo, hi = (min(known), max(known)) if known else (1.0, 1.0)
-        span = math.log(hi / lo) if hi > lo else 0.0
+        positive = [v[m["key"]] for v in values if v[m["key"]] > 0]
+        lo = min(positive) if positive else 1.0
         for i, v in enumerate(values):
             x = v[m["key"]]
-            if x is None:
-                out[i][m["key"]] = None
-                continue
-            if x <= 0 or span == 0:
-                fill = 0.04
-            else:
-                fill = 0.04 + 0.96 * math.log(x / lo) / span
-            out[i][m["key"]] = dict(value=x, factor=x / lo if lo else 1.0, fill=fill)
+            factor = x / lo if x > 0 else 1.0
+            out[i][m["key"]] = dict(value=x, factor=factor, fill=1.0 / factor)
     return out
+
+
+def dominated_by(rows):
+    """Per row: the index of the best-ranked other row that is at least as good on all four
+    metrics and strictly better on one (so this row is never the right choice), or None."""
+    values = [[metric_values(r)[m["key"]] for m in METRICS] for r in rows]
+    eps = 1e-9
+
+    def beats(a, b):
+        return (all(x <= y * (1 + eps) for x, y in zip(a, b))
+                and any(x < y * (1 - eps) for x, y in zip(a, b)))
+
+    return [next((j for j, other in enumerate(values) if j != i and beats(other, mine)), None)
+            for i, mine in enumerate(values)]
 
 
 def format_number(x):
@@ -133,9 +168,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.render("index.html", status=HTTPStatus.NOT_FOUND, items=self.service.items(),
                                query=item, suggestions=self.service.suggestions(item),
                                error=f"No craft + recycle loop found for “{item}”.")
-        return self.render("item.html", item=item, options=options, rows=result["rows"],
-                           bars=bar_rows(result["rows"]), metrics=METRICS, tiers=svc.TIERS,
-                           tier_multiplier=svc.TIER_MULTIPLIER, items=self.service.items())
+        rows = result["rows"]
+        return self.render("item.html", item=item, options=options, rows=rows,
+                           bars=bar_rows(rows), dominated=dominated_by(rows), metrics=METRICS,
+                           tiers=svc.TIERS, tier_multiplier=svc.TIER_MULTIPLIER,
+                           icon_data=icon_subset(rows, item), items=self.service.items())
 
     def redirect_to_item(self, item, query):
         location = "/" + quote(svc.normalize_item(item))
@@ -147,6 +184,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def render(self, template, status=HTTPStatus.OK, **context):
+        context["icon_sheet"] = ICON_SHEET
         body = templates.get_template(template).render(**context).encode()
         self.send_body(status, "text/html; charset=utf-8", body)
 
@@ -174,7 +212,12 @@ def serve():
     p = argparse.ArgumentParser(description="Web UI for quality_tool.py.")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--game-dir", help="Factorio install to take icons from (default: search common Steam paths)")
     args = p.parse_args()
+
+    global ICON_SHEET
+    icons.ensure(args.game_dir)
+    ICON_SHEET = icons.load()
 
     Handler.service = svc.AnalysisService()
     print("Loading game data...", flush=True)

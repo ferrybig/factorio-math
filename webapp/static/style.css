@@ -255,6 +255,21 @@ main.wide { max-width: 1240px; display: grid; gap: 24px; align-content: start; }
 .badge { font-size: 11px; font-weight: 700; padding: 0 6px; text-transform: uppercase; color: #000; }
 .badge-extract { background: var(--q-rare); }
 .badge-self { background: var(--q-uncommon); }
+.badge-decay { background: var(--q-epic); }
+.tag-dominated { color: #f3a39e; box-shadow: 0 0 0 1px rgba(208, 66, 59, .5); background: rgba(208, 66, 59, .12); }
+.rank-row.dominated > * { opacity: .38; transition: opacity .15s; }
+.rank-row.dominated:hover > *, .rank-row.dominated.selected > * { opacity: 1; }
+
+.icon {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  background-image: var(--icon-sheet);
+  background-repeat: no-repeat;
+}
+.title-item { display: inline-flex; align-items: center; gap: 8px; }
+.rank-meta .icon { margin-right: 3px; vertical-align: -3px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; }
 
 .metric { min-width: 0; }
 .bar {
@@ -268,7 +283,6 @@ main.wide { max-width: 1240px; display: grid; gap: 24px; align-content: start; }
 .tone-ok { background: #a5c84a; }
 .tone-meh { background: var(--orange); }
 .tone-bad { background: var(--red); }
-.bar-empty { background: repeating-linear-gradient(-45deg, #151415 0 4px, #232223 4px 8px); }
 .bar-label { font-size: 12px; color: var(--muted); margin-top: 1px; white-space: nowrap; }
 .rank-action { text-align: right; }
 
@@ -287,7 +301,11 @@ main.wide { max-width: 1240px; display: grid; gap: 24px; align-content: start; }
 .card-sub { font-size: 12px; color: var(--muted); }
 
 .flow-wrap { padding: 8px; overflow-x: auto; }
-#plan-flow { display: block; width: 100%; min-width: 640px; height: auto; font-family: var(--font); }
+#plan-flow { display: block; width: 100%; min-width: 760px; height: auto; font-family: var(--font); }
+#plan-flow .edge { opacity: .8; transition: opacity .1s; }
+#plan-flow .edge:hover { opacity: 1; filter: drop-shadow(0 0 3px #fff); }
+.card-value .icon { margin-right: 6px; vertical-align: -3px; }
+.tier-table .icon { vertical-align: -3px; }
 .table-wrap { margin-top: 12px; overflow-x: auto; }
 .tier-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
 .tier-table th, .tier-table td { padding: 6px 10px; text-align: right; white-space: nowrap; }

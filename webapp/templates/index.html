@@ -17,7 +17,7 @@
     <div class="examples">
       Try:
       {% for s in ["tungsten-plate", "holmium-plate", "quantum-processor", "processing-unit"] %}
-      <a class="chip" href="/{{ s }}">{{ s|display }}</a>
+      <a class="chip" href="/{{ s }}">{{ icon(s, 16) }}{{ s|display }}</a>
       {% endfor %}
     </div>
     <div class="dialog-actions">
