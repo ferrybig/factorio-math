@@ -93,6 +93,7 @@ class AnalysisService:
                 machines = qt.build_machine_index(raw)
                 recycler = next(m for m in machines if m["name"] == "recycler")
                 self._loaded = SimpleNamespace(recipes=recipes, machines=machines, recycler=recycler,
+                                               surfaces=qt.build_surface_index(raw),
                                                items=self._loopable_items(recipes), belts=self._belts(raw))
             return self._loaded
 
@@ -170,6 +171,6 @@ class AnalysisService:
 
     def _compute(self, item, options):
         d = self._data()
-        rows = qt.analyze(item, d.recipes, d.machines, d.recycler, to_tool_args(options))
+        rows = qt.analyze(item, d.recipes, d.machines, d.recycler, to_tool_args(options), d.surfaces)
         # round-trip through JSON so the in-memory copy matches what the disk cache returns
         return json.loads(json.dumps(dict(item=item, options=options, rows=rows), default=_json_default))

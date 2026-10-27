@@ -346,17 +346,71 @@ def apply_cap(p, extra, uncapped):
     return min(total, PROD_CAP)
 
 
-def guess_hosts_and_imports(ing_items):
+SURFACE_NAMES = {"space-platform": "Space Platform"}   # anything else: capitalized prototype name
+
+
+def build_surface_index(raw):
+    """Display name -> surface properties (pressure, magnetic-field, gravity...) for every
+    planet and the space platform, with the game's defaults filled in for properties a
+    surface doesn't set (Nauvis sets almost none: it IS the defaults)."""
+    defaults = {n: p.get("default_value", 0) for n, p in raw.get("surface-property", {}).items()}
+    out = {}
+    for kind in ("planet", "surface"):
+        for name, e in raw.get(kind, {}).items():
+            props = dict(defaults)
+            props.update(e.get("surface_properties") or {})
+            out[SURFACE_NAMES.get(name, name.capitalize())] = props
+    return out
+
+
+def allowed_surfaces(recipe, surfaces):
+    """Surfaces whose properties satisfy the recipe's surface_conditions -- authoritative,
+    from the dump: e.g. electromagnetic-plant needs magnetic-field >= 99 (Fulgora only),
+    the turbo belts need pressure == 4000 (Vulcanus only). None = no surface data, so
+    unrestricted."""
+    if surfaces is None:
+        return None
+    conditions = recipe.get("surface_conditions") or []
+    return [name for name, props in surfaces.items()
+            if all(c.get("min", -float("inf")) <= props.get(c["property"], 0) <= c.get("max", float("inf"))
+                   for c in conditions)]
+
+
+def guess_hosts_and_imports(ing_items, allowed=None):
     """ing_items: the raw ingredient list (with 'type' and 'name') of ONE recipe.
+    allowed: surfaces the recipe's surface_conditions permit (allowed_surfaces()), or None.
     Returns (host_options, import_planets):
       host_options   -- list of (location, size_penalty) this loop could be physically built at.
                          Forced by any planet-exclusive FLUID ingredient. A 'Space Platform'
                          alternative is offered only if every forcing fluid can be barreled
                          (molten metal/magma can't be barreled at all, so those force a true
-                         single-planet host with no platform fallback).
+                         single-planet host with no platform fallback). Then narrowed to the
+                         surfaces the recipe itself is allowed on.
       import_planets -- set of planets whose SOLID ingredients need to be shipped in
                          (excluded if that planet is also the chosen host, since it's local then).
     """
+    options, import_planets = _fluid_hosts_and_imports(ing_items)
+    if allowed is None:
+        return options, import_planets
+    if options[0][0] == ANY_PLANET:
+        planets = [s for s in allowed if s != "Space Platform"]
+        if len(planets) == len(_ALL_PLANETS):
+            return options, import_planets
+        hosts = planets or ["Space Platform"]   # e.g. gravity 0: platform-only recipes
+        return [(s, HOST_SIZE_PENALTY.get(s, 1.0)) for s in hosts], import_planets
+    narrowed = [o for o in options if o[0] in allowed]
+    if not narrowed:
+        # fluid lock and surface conditions disagree -- flag it, like conflicting fluid locks
+        needs = ", ".join(allowed) or "nowhere"
+        narrowed = [(f"{options[0][0]} fluid, but recipe needs {needs}!", 1.0)]
+    return narrowed, import_planets
+
+
+ANY_PLANET = "any planet (no fluid lock)"
+_ALL_PLANETS = ("Nauvis", "Vulcanus", "Gleba", "Fulgora", "Aquilo")
+
+
+def _fluid_hosts_and_imports(ing_items):
     fluid_hosts = set()
     all_barrelable = True
     for i in ing_items:
@@ -376,7 +430,7 @@ def guess_hosts_and_imports(ing_items):
                 import_planets.add(planet)
 
     if not fluid_hosts:
-        return [("any planet (no fluid lock)", 1.0)], import_planets
+        return [(ANY_PLANET, 1.0)], import_planets
     if len(fluid_hosts) > 1:
         # conflicting fluids from different planets in one recipe -- flag, don't guess further
         return [(" + ".join(sorted(fluid_hosts)) + " (multiple fluid locks!)", 1.0)], import_planets
@@ -387,7 +441,7 @@ def guess_hosts_and_imports(ing_items):
     return options, import_planets
 
 
-def find_ingredient_candidates(item, recipes):
+def find_ingredient_candidates(item, recipes, surfaces=None):
     by_name = {r["name"]: r for r in recipes}
     out = []
     for r in recipes:
@@ -407,7 +461,7 @@ def find_ingredient_candidates(item, recipes):
         w_in = sum(i["amount"] for i in ing_items if i["name"] == item)
         n_out = sum(x["amount"] for x in r["results"] if x["name"] == r["name"])
         allow_prod = bool(r.get("allow_productivity"))
-        host_options, imports = guess_hosts_and_imports(ing_items)
+        host_options, imports = guess_hosts_and_imports(ing_items, allowed_surfaces(r, surfaces))
         craft_time = r.get("energy_required") or 0.5
         recycle_time = rec.get("energy_required") or 0.5
         out.append(dict(mode="ingredient", name=r["name"], category=r.get("category"), w_in=w_in,
@@ -416,7 +470,7 @@ def find_ingredient_candidates(item, recipes):
     return out
 
 
-def find_self_candidate(item, recipes):
+def find_self_candidate(item, recipes, surfaces=None):
     by_name = {r["name"]: r for r in recipes}
     r = by_name.get(item)
     if r is None:
@@ -431,7 +485,7 @@ def find_self_candidate(item, recipes):
     returns_self = item in res_names
     n_out = sum(x["amount"] for x in r["results"] if x["name"] == item)
     allow_prod = bool(r.get("allow_productivity"))
-    host_options, imports = guess_hosts_and_imports(ing_items)
+    host_options, imports = guess_hosts_and_imports(ing_items, allowed_surfaces(r, surfaces))
     craft_time = r.get("energy_required") or 0.5
     recycle_time = rec.get("energy_required") or 0.5
     return dict(mode="self", name=r["name"], category=r.get("category"), n_out=n_out,
@@ -705,14 +759,15 @@ DEFAULT_OPTIONS = dict(
 )
 
 
-def analyze(item, recipes, machines, recycler, args):
+def analyze(item, recipes, machines, recycler, args, surfaces=None):
     """Every viable loop for `item`, best score first (an empty list if there's none).
     args needs the DEFAULT_OPTIONS fields. Each row is a plain dict; row["per_unit"] holds
-    machine/module/power/flow numbers per 1 legendary item/s."""
+    machine/module/power/flow numbers per 1 legendary item/s. surfaces (build_surface_index)
+    restricts hosts to where each recipe's surface_conditions allow it; None = unrestricted."""
     q_rec = recycler["slots"] * args.quality_effect
 
-    raw_candidates = find_ingredient_candidates(item, recipes)
-    self_c = find_self_candidate(item, recipes)
+    raw_candidates = find_ingredient_candidates(item, recipes, surfaces)
+    self_c = find_self_candidate(item, recipes, surfaces)
     if self_c is not None:
         raw_candidates.append(self_c)
 
@@ -769,7 +824,7 @@ def main():
     recycler = next(m for m in machines if m["name"] == "recycler")
     q_rec = recycler["slots"] * args.quality_effect
 
-    results = analyze(args.item, recipes, machines, recycler, args)
+    results = analyze(args.item, recipes, machines, recycler, args, build_surface_index(raw))
     if not results:
         print(f"No viable craft+recycle loop found for '{args.item}'.")
         sys.exit(0)

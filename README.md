@@ -120,7 +120,10 @@ For every candidate it also reports:
 - **host / imports / penalty** — a planet-logistics estimate: which planet(s) the loop's
   fluid ingredients force it to be built on (or a Space Platform, if every forcing fluid
   can actually be barreled — checked against the real `fill-barrel`/`empty-barrel` recipes
-  in the data, not guessed), which other planets' solid ingredients need importing, and a
+  in the data, not guessed), narrowed to the surfaces the recipe's own `surface_conditions`
+  allow (checked against each planet's `surface_properties` in the dump, e.g.
+  electromagnetic-plant needs magnetic field ≥ 99 → Fulgora only, the turbo belts need
+  pressure 4000 → Vulcanus only), which other planets' solid ingredients need importing, and a
   rough host size penalty (Aquilo ×3 for its heating mechanic, Space Platform ×1.2,
   confirmed by the user; everything else defaults to ×1 pending real numbers).
 
