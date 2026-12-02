@@ -196,17 +196,20 @@ def solve(crafts_normal, out_per_craft, ret_per_item, q_craft, q_rec, top=TOP, i
     return ext_in, legendary
 
 
-def solve_self_decay(p, q_craft, q_rec, top=TOP, iters=5000, n_out=1, detail=False):
+def solve_self_decay(p, q_craft, q_rec, top=TOP, iters=5000, n_out=1, detail=False, craft=True):
     """Degenerate 'self' loop where recycling the item returns the SAME item type
     (not its ingredients) -- one craft quality roll, then repeated recycle-only
     passes (no re-crafting possible). Returns (external_input=1, legendary_output) per
     normal craft/s; n_out is the recipe's batch size.
+    craft=False: no craft step at all -- 1 normal item/s goes straight into the recyclers
+    (items with no recipe of their own, like uranium-235); p, q_craft and n_out are ignored.
     detail=True also returns (c, S, R, I) like solve(), except that I is ITEMS (not
-    ingredient sets) the recyclers hand back, which go straight back into a recycler."""
+    ingredient sets) the recyclers hand back, which go straight back into a recycler
+    (with craft=False, c is all zero and S is the normal items fed in)."""
     Pl, Rc = transition(q_craft, top), transition(q_rec, top)
     x0 = np.zeros(top)
     x0[0] = 1.0
-    S = n_out * (1.0 + p) * (x0 @ Pl)
+    S = n_out * (1.0 + p) * (x0 @ Pl) if craft else x0.copy()
     legendary = S[top - 1]
     f = S.copy()
     f[top - 1] = 0.0
@@ -222,7 +225,7 @@ def solve_self_decay(p, q_craft, q_rec, top=TOP, iters=5000, n_out=1, detail=Fal
         f = new.copy()
         f[top - 1] = 0.0
     if detail:
-        return 1.0, legendary, x0, S, R, I
+        return 1.0, legendary, (x0 if craft else np.zeros(top)), S, R, I
     return 1.0, legendary
 
 
@@ -476,11 +479,11 @@ def find_ingredient_candidates(item, recipes, surfaces=None):
 def find_self_candidate(item, recipes, surfaces=None):
     by_name = {r["name"]: r for r in recipes}
     r = by_name.get(item)
-    if r is None:
-        return None
     rec = by_name.get(item + "-recycling")
     if rec is None:
         return None
+    if r is None:
+        return find_recycle_only_candidate(item, rec, surfaces)
     ing_items = r.get("ingredients", [])
     ing_names = {i["name"] for i in ing_items if i.get("type") == "item"}
     res_names = {x["name"] for x in rec.get("results", [])}
@@ -495,6 +498,22 @@ def find_self_candidate(item, recipes, surfaces=None):
                 allow_prod=allow_prod, host_options=host_options, imports=imports,
                 returns_ingredients=returns_ingredients, returns_self=returns_self,
                 craft_time=craft_time, recycle_time=recycle_time, ingredients=ing_items)
+
+
+def find_recycle_only_candidate(item, rec, surfaces=None):
+    """Item with no recipe of its own name (uranium-235 comes from uranium-processing and
+    kovarex) whose recycling returns the item itself: the only self loop is recyclers alone --
+    normal items in, everything below legendary recycled again. None if recycling it gives
+    something else."""
+    if item not in {x["name"] for x in rec.get("results", [])}:
+        return None
+    ing_items = [dict(type="item", name=item, amount=1)]
+    host_options, imports = guess_hosts_and_imports(ing_items, allowed_surfaces(rec, surfaces))
+    return dict(mode="self", name=item, category=None, n_out=1, allow_prod=False,
+                host_options=host_options, imports=imports,
+                returns_ingredients=False, returns_self=True, recycle_only=True,
+                craft_time=rec.get("energy_required") or 0.5,
+                recycle_time=rec.get("energy_required") or 0.5, ingredients=ing_items)
 
 
 def find_base_recipe(item, recipes):
@@ -665,20 +684,25 @@ def loop_flows(c, item, ext_in, c_arr, S_arr, R_arr, I_arr, legendary_real_rate,
     else:
         outputs.append(dict(name=item, rate=1.0, target=True))
     kind = "extract" if c["mode"] == "ingredient" else ("decay" if c.get("returns_self") else "self")
-    return dict(kind=kind, crafts=(c_arr * scale).tolist(), items=(S_arr * scale).tolist(),
+    return dict(kind=kind, recycle_only=c.get("recycle_only", False), crafts=(c_arr * scale).tolist(), items=(S_arr * scale).tolist(),
                 recycled=(R_arr * scale).tolist(), returned=(I_arr * scale).tolist(),
                 craft_edges=craft_edges.tolist(), recycle_edges=recycle_edges.tolist(),
                 inputs=inputs, outputs=outputs)
 
 
 def evaluate_candidate(c, item, machines, recycler, q_rec, args):
-    machine = pick_machine(c["category"], machines)
+    recycle_only = c.get("recycle_only", False)
+    # a recycle-only loop has no crafter; the recycler stands in so the machine maths is
+    # just zero crafters (see modules_for_target_rate)
+    machine = recycler if recycle_only else pick_machine(c["category"], machines)
     if machine is None:
         return None
     research_extra, uncapped = research_bonus(c["name"], args)
 
+    splits = [(0, 0, 0.0, 0.0)] if recycle_only else best_split(
+        machine, c["allow_prod"], args.quality_effect, args.prod_effect)
     best = None
-    for n_qual, n_prod, p_raw, q_craft in best_split(machine, c["allow_prod"], args.quality_effect, args.prod_effect):
+    for n_qual, n_prod, p_raw, q_craft in splits:
         p_total = apply_cap(p_raw, research_extra, uncapped) if research_extra else p_raw
         n_out = c["n_out"]
         w_in = c.get("w_in", 1.0)
@@ -692,7 +716,8 @@ def evaluate_candidate(c, item, machines, recycler, q_rec, args):
         elif c["returns_self"]:
             ret_per_item = 0.25   # items back per item recycled
             ext_in, leg, c_arr, S_arr, R_arr, I_arr = solve_self_decay(p_total, q_craft, q_rec,
-                                                                        n_out=n_out, detail=True)
+                                                                        n_out=n_out, detail=True,
+                                                                        craft=not recycle_only)
             legendary_real_rate = leg
         else:
             ret_per_item = 0.25 / n_out

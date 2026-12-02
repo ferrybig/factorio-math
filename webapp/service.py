@@ -116,6 +116,11 @@ class AnalysisService:
             items.update(i for i in ingredients & returned if i != r["name"])
             if ingredients & returned or r["name"] in returned:
                 items.add(r["name"])
+        # no recipe of its own, but recycling it returns itself: a recyclers-only loop
+        for name, r in by_name.items():
+            item = name.removesuffix("-recycling")
+            if item != name and item not in by_name and item in {x["name"] for x in r.get("results", [])}:
+                items.add(item)
         return sorted(items)
 
     @staticmethod

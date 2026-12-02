@@ -158,10 +158,13 @@
     document.getElementById("plan-title").innerHTML =
       `Build plan: <span class="q-legendary">${display(row.name)}</span> ${kindName}`;
 
-    let cards = card("Crafting machines", fmt(nCrafters), `${display(row.machine)} · exact ${fmt(totalCrafters)}`, iconHtml(row.machine, 24, bq));
+    const noCraft = pu.recycle_only;   // recyclers only, no crafter stage
+    let cards = noCraft ? "" :
+      card("Crafting machines", fmt(nCrafters), `${display(row.machine)} · exact ${fmt(totalCrafters)}`, iconHtml(row.machine, 24, bq));
     cards += card("Recyclers", fmt(nRecyclers), `one shared area · exact ${fmt(sum(recyclers))}`, iconHtml("recycler", 24, bq));
     cards += card("Quality modules", fmt(qualityModules),
-      `${row.n_qual} per crafter, ${row.recycler_slots} per recycler`, iconHtml("quality-module-3", 24, mq));
+      noCraft ? `${row.recycler_slots} per recycler` : `${row.n_qual} per crafter, ${row.recycler_slots} per recycler`,
+      iconHtml("quality-module-3", 24, mq));
     if (row.n_prod) {
       cards += card("Productivity modules", fmt(nCrafters * row.n_prod), `${row.n_prod} per crafter`, iconHtml("productivity-module-3", 24, mq));
     }
@@ -170,7 +173,7 @@
         `${slots} ${iconHtml("speed-module-3", 16, mq)} each · the total depends on your layout`, iconHtml("beacon", 24, beq));
     }
     cards += card("Power", `${power} ${powerUnit}`,
-      (row.machine_electric ? "at full load" : `incl. ${display(row.machine)} fuel (+20% for spoilage)`) +
+      (noCraft || row.machine_electric ? "at full load" : `incl. ${display(row.machine)} fuel (+20% for spoilage)`) +
       (model.n ? ` · beacons ≈ ${Math.min(data.model.beacons_for_power, model.n)} per crafter` : ""));
     cards += card("Area", `~${fmt(model.area * row.size_penalty * k)}`, `tiles · ${row.host}`);
     document.getElementById("plan-summary").innerHTML = cards;
@@ -180,7 +183,12 @@
     if (pu.kind === "decay") renderDecayFlow(row, pu, crafters, recyclers, flow, unit);
     else renderFlow(row, pu, crafters, recyclers, model.n, flow, unit);
 
-    document.getElementById("plan-note").textContent =
+    document.getElementById("plan-note").textContent = noCraft ?
+      `Recyclers only: ${display(row.name)} has no recipe of its own, so normal ${display(row.name)} goes ` +
+      `straight into recyclers with ${row.recycler_slots} ${mq} quality modules, and everything below ` +
+      `legendary is recycled again. Recyclers round up once, as one shared area. ` +
+      `${bq} buildings run ${data.tierMultiplier[bq]}× faster than normal ones. ` +
+      `Power and area are estimates; input and output rates are exact for this model.` :
       `Crafter counts round up per quality tier (each tier is its own production line); recyclers ` +
       `round up once, as one shared area whose mixed output is sorted afterwards. ` +
       `Crafters: ${display(row.machine)} with ${row.n_qual} quality${row.n_prod ? ` + ${row.n_prod} productivity` : ""} modules` +
@@ -205,7 +213,7 @@
     // crafters -> recyclers (a self/decay loop keeps its legendary items instead)
     const toRecyclers = tiers.map((_, t) => (kind !== "extract" && t === top ? 0 : colSum(pu.craft_edges, t)));
     const bq = bqEl.value;
-    lines.push([`${iconHtml(row.machine, 16, bq)}${display(row.machine)}s → recyclers`, toRecyclers]);
+    if (!pu.recycle_only) lines.push([`${iconHtml(row.machine, 16, bq)}${display(row.machine)}s → recyclers`, toRecyclers]);
     if (kind === "decay") {
       const loop = tiers.map((_, t) => (t === top ? 0 : colSum(pu.recycle_edges, t)));
       lines.push([`${iconHtml("recycler", 16, bq)}Recyclers → recyclers (loop)`, loop]);
@@ -240,17 +248,20 @@
   function renderTable(row, pu, crafters, recyclers, flow, unit) {
     const exact = (x) => (x > 0 ? `<span class="exact">${fmt(x)}</span>` : "");
     const back = pu.kind === "decay" ? "Items back" : "Sets back";
-    let html = `<thead><tr><th>Quality</th><th>${display(row.machine)}s</th><th>Crafts${unit}</th>` +
-      `<th>Items made${unit}</th><th>Recycler share</th><th>Recycled${unit}</th><th>${back}${unit}</th></tr></thead><tbody>`;
+    const craft = !pu.recycle_only;   // a recyclers-only loop has no crafter columns
+    let html = `<thead><tr><th>Quality</th>` +
+      (craft ? `<th>${display(row.machine)}s</th><th>Crafts${unit}</th><th>Items made${unit}</th>` : `<th>Fed in${unit}</th>`) +
+      `<th>Recycler share</th><th>Recycled${unit}</th><th>${back}${unit}</th></tr></thead><tbody>`;
     data.tiers.forEach((t, i) => {
       html += `<tr><td class="q-${t}">${iconHtml(`quality-${t}`, 16)} ${display(t)}</td>` +
-        `<td>${whole(crafters[i])}${exact(crafters[i])}</td>` +
-        `<td>${fmt(pu.crafts[i] * flow)}</td><td>${fmt(pu.items[i] * flow)}</td>` +
+        (craft ? `<td>${whole(crafters[i])}${exact(crafters[i])}</td><td>${fmt(pu.crafts[i] * flow)}</td>` : "") +
+        `<td>${fmt(pu.items[i] * flow)}</td>` +
         `<td>${fmt(recyclers[i])}</td>` +
         `<td>${fmt(pu.recycled[i] * flow)}</td><td>${fmt(pu.returned[i] * flow)}</td></tr>`;
     });
-    html += `</tbody><tfoot><tr><td>Total</td><td>${sum(crafters.map(whole))}</td>` +
-      `<td>${fmt(sum(pu.crafts) * flow)}</td><td>${fmt(sum(pu.items) * flow)}</td>` +
+    html += `</tbody><tfoot><tr><td>Total</td>` +
+      (craft ? `<td>${sum(crafters.map(whole))}</td><td>${fmt(sum(pu.crafts) * flow)}</td>` : "") +
+      `<td>${fmt(sum(pu.items) * flow)}</td>` +
       `<td>${whole(sum(recyclers))}${exact(sum(recyclers))}</td><td>${fmt(sum(pu.recycled) * flow)}</td>` +
       `<td>${fmt(sum(pu.returned) * flow)}</td></tr></tfoot>`;
     document.getElementById("plan-tiers").innerHTML = html;
@@ -476,14 +487,20 @@
     }));
     const inH = listBox(svg, x0 - 24, 8, 3 * colW + 64, "Inputs", inLines);
     const craftY = 8 + inH + 34;
-    const poolX = x0 + colW + 120, poolW = 300, poolY = craftY + boxH + 110;
+    const poolX = x0 + colW + 120, poolW = 300, poolY = craftY + (pu.recycle_only ? 40 : boxH + 110);
     const loopDepth = 30 + top * 16;
     const outX = W - 16 - outW, outY = craftY;
 
+    if (pu.recycle_only) {
+      // no crafter: the normal items go straight into the recyclers
+      edge(svg, `M${x0 - 16},${8 + inH} V${poolY + boxH / 2} H${poolX - 2}`, "#cfcfcf", 2,
+        `Normal ${display(row.name)} into the recyclers: ${fmt(pu.inputs[0].rate * flow)}${unit}`);
+    } else {
     edge(svg, `M${x0 - 16},${8 + inH} V${craftY + boxH / 2} H${x0 - 2}`, "#cfcfcf", 2, "Normal-quality inputs");
     machineBox(svg, x0, craftY, colW, boxH, "normal", row.machine,
       [["quality-module-3", row.n_qual], ["productivity-module-3", row.n_prod]],
       whole(crafters[0]), crafters[0], `${fmt(pu.crafts[0] * flow)} crafts${unit}`, false);
+    }
 
     // the shared recycler area
     const g = el("g", {});

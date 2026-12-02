@@ -43,6 +43,8 @@
             {{ icon(r.name, 24) }}{{ r.name|display }}
             {% if r.mode == "ingredient" %}
             <span class="badge badge-extract" title="Craft {{ r.name|display }} from {{ item|display }} and recycle it, at every quality, to extract legendary {{ item|display }}">extract</span>
+            {% elif r.per_unit.kind == "decay" and r.per_unit.recycle_only %}
+            <span class="badge badge-decay" title="{{ item|display }} has no recipe of its own and recycling it gives back {{ item|display }} itself: feed normal ones into recyclers and recycle the non-legendary ones over and over">recycle only</span>
             {% elif r.per_unit.kind == "decay" %}
             <span class="badge badge-decay" title="Recycling {{ item|display }} gives back {{ item|display }} itself: craft once, then recycle the non-legendary ones over and over">recycle only</span>
             {% else %}
@@ -50,7 +52,8 @@
             {% endif %}
           </div>
           <div class="rank-meta">
-            {{ icon(r.machine, 16) }}{{ r.machine|display }} · {{ r.n_qual }}×Q{% if r.n_prod %} {{ r.n_prod }}×P{% endif %}
+            {% if r.per_unit.recycle_only %}{{ icon("recycler", 16) }}Recyclers only · {{ r.recycler_slots }}×Q
+            {% else %}{{ icon(r.machine, 16) }}{{ r.machine|display }} · {{ r.n_qual }}×Q{% if r.n_prod %} {{ r.n_prod }}×P{% endif %}{% endif %}
             · {{ r.host }}{% if r.imports %} · imports {{ r.imports|join(", ") }}{% endif %}
           </div>
           {% if r.tags or dominated[i] is not none %}<div class="rank-tags">
