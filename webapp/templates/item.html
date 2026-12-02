@@ -77,8 +77,9 @@
   <p class="note">
     Bars compare the loops per legendary item: a full bar is the best loop, ×N means N times the best
     loop's need (bar filled 1/N). Hover a bar for the number. Greyed-out loops are beaten on every
-    bar by another loop. Area and module counts assume normal-quality buildings and 8 legendary speed
-    beacons on all-productivity crafters.
+    bar by another loop. Area and module counts assume normal-quality buildings, and legendary
+    speed beacons in range of every all-productivity crafter: 8 around a 3×3 or 4×4 building, 10
+    around a 5×5, 3 on Aquilo (the planner lets you change both).
   </p>
 </section>
 
@@ -104,6 +105,13 @@
         {% for b in belts %}<option value="{{ b.rate|round(3) }}"{% if loop.first %} selected{% endif %}>{{ b.name|display }}{% if b.stack > 1 %}, stacked ×{{ b.stack }}{% endif %} ({{ b.rate|int }}/s)</option>{% endfor %}
       </select>
     </label>
+    <label id="plan-beacon-controls" title="How many beacons fit around a crafter depends on your layout">with
+      <input class="textfield textfield-tiny" type="number" id="plan-beacons" min="0" max="20" step="1" value="8">
+      <select class="dropdown" id="plan-beq">
+        {% for t in tiers %}<option value="{{ t }}"{% if t == "legendary" %} selected{% endif %}>{{ t }}</option>{% endfor %}
+      </select>
+      beacons in range of each crafter
+    </label>
   </form>
   <div id="plan-summary" class="plan-cards"></div>
   <div class="inside-deep flow-wrap"><svg id="plan-flow" role="img" aria-label="Flowchart of the quality loop"></svg></div>
@@ -114,6 +122,6 @@
   <p class="note" id="plan-note"></p>
 </section>
 
-<script id="loop-data" type="application/json">{{ {"item": item, "rows": rows, "tiers": tiers, "tierMultiplier": tier_multiplier, "icons": icon_data}|tojson }}</script>
+<script id="loop-data" type="application/json">{{ {"item": item, "rows": rows, "tiers": tiers, "tierMultiplier": tier_multiplier, "moduleTier": options.modules, "model": model, "icons": icon_data}|tojson }}</script>
 {% endblock %}
 {% block scripts %}<script src="/static/planner.js"></script>{% endblock %}

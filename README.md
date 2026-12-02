@@ -59,7 +59,8 @@ so links can be shared.
 - `webapp/server.py` — controller: routes, settings parsing, bar scaling (standard-library
   HTTP server). Also serves `/api/<item>.json` with the raw cached analysis.
 - `webapp/templates/`, `webapp/static/` — views; `planner.js` scales the per-unit numbers
-  to the requested rate and building quality in the browser.
+  to the requested rate and building quality in the browser, and redoes the crafter speed,
+  power and area for the chosen beacons (mirroring `modules_for_target_rate`).
 - `webapp/icons.py` — builds a sprite sheet of game icons from your local Factorio install
   (like Kirk McDonald's calculator does), into `webapp/static/icons/` (gitignored — it's
   Wube's art). The server builds it on startup if it's missing and it finds the game in a
@@ -131,14 +132,18 @@ For every candidate it also reports:
 
 - The size/tile estimate is a rough planning number, not a layout solver — "if we want to
   do better than an estimation, we need to actually build and test the factory, this has
-  too many factors." It assumes a fixed 8-beacon-touches-a-machine planning number for any
-  all-productivity (0 quality module) craft stage (lower on Aquilo: max 6 beacons for a
-  cryogenic plant, max 2 for an electromagnetic plant, because Aquilo's own mechanics make
-  tight beacon packing impractical there), and a fixed footprint+infrastructure tile
+  too many factors." It assumes a fixed number of legendary speed beacons *in range of*
+  every crafter in an all-productivity (0 quality module) craft stage — 8 around a 3×3 or
+  4×4 building, 10 around a 5×5, 3 on Aquilo (heating makes dense beacon packing
+  impractical there) — and a fixed footprint+infrastructure tile
   allowance per machine type.
+- Beacons aren't counted: how many a build needs depends on its layout (one crafter needs
+  8, a 2×4 block 21), so the tool only says how many reach each crafter. The planner lets
+  you change that number and the beacons' quality (distribution effectivity 1.5 + 0.2 per
+  quality level, power × the quality's `beacon_power_usage_multiplier`, both from the dump).
 - Power is a rough estimate: each machine's base usage, +80% per productivity module, the
-  speed beacons' consumption penalty, and 3 shared beacons per beaconed crafter
-  (`BEACONS_PER_MACHINE`, from `beacon_tool.py`'s row layouts). A biochamber's nutrient fuel
+  speed beacons' consumption penalty, and ~2 beacons per beaconed crafter
+  (`BEACONS_PER_CRAFTER_FOR_POWER`). A biochamber's nutrient fuel
   counts as power at 500kW × 1.2 for spoilage (`BURNER_SPOILAGE_FACTOR`), which roughly
   offsets the idle drain that isn't counted for electric machines. `--w-power` (MW at 60/s)
   is 0 by default, so it doesn't change the ranking.

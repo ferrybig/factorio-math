@@ -170,7 +170,13 @@ class Handler(BaseHTTPRequestHandler):
                                query=item, suggestions=self.service.suggestions(item),
                                error=f"No craft + recycle loop found for “{item}”.")
         rows = result["rows"]
-        return self.render("item.html", item=item, options=options, rows=rows,
+        # what planner.js needs to redo modules_for_target_rate for another beacon setup
+        model = dict(beacons=self.service.beacons(),
+                     speed_module=svc.SPEED_MODULE_3 * svc.TIER_MULTIPLIER[options["modules"]],
+                     speed_module_consumption=svc.qt.SPEED_MODULE_CONSUMPTION,
+                     min_speed=svc.qt.MIN_SPEED, min_consumption=svc.qt.MIN_CONSUMPTION,
+                     beacons_for_power=svc.qt.BEACONS_PER_CRAFTER_FOR_POWER)
+        return self.render("item.html", item=item, options=options, rows=rows, model=model,
                            bars=bar_rows(rows), dominated=dominated_by(rows), metrics=METRICS,
                            tiers=svc.TIERS, tier_multiplier=svc.TIER_MULTIPLIER, belts=self.service.belts(),
                            icon_data=icon_subset(rows, item), items=self.service.items())

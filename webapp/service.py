@@ -20,6 +20,7 @@ TIERS = ["normal", "uncommon", "rare", "epic", "legendary"]
 TIER_MULTIPLIER = {"normal": 1.0, "uncommon": 1.3, "rare": 1.6, "epic": 1.9, "legendary": 2.5}
 QUALITY_MODULE_3 = 0.025   # quality chance per normal quality-module-3
 PROD_MODULE_3 = 0.10       # productivity per normal productivity-module-3
+SPEED_MODULE_3 = 0.50      # speed bonus per normal speed-module-3 (in beacons)
 
 DEFAULT_MODULE_TIER = "legendary"
 DEFAULT_RESEARCH = 300.0
@@ -56,6 +57,7 @@ def to_tool_args(options):
     mult = TIER_MULTIPLIER[options["modules"]]
     args["quality_effect"] = QUALITY_MODULE_3 * mult
     args["prod_effect"] = PROD_MODULE_3 * mult
+    args["speed_effect"] = SPEED_MODULE_3 * mult
     args["research"] = args["scrap_research"] = options["research"]
     return SimpleNamespace(**args)
 
@@ -94,7 +96,8 @@ class AnalysisService:
                 recycler = next(m for m in machines if m["name"] == "recycler")
                 self._loaded = SimpleNamespace(recipes=recipes, machines=machines, recycler=recycler,
                                                surfaces=qt.build_surface_index(raw),
-                                               items=self._loopable_items(recipes), belts=self._belts(raw))
+                                               items=self._loopable_items(recipes), belts=self._belts(raw),
+                                               beacons=self._beacons(raw))
             return self._loaded
 
     @staticmethod
@@ -128,8 +131,24 @@ class AnalysisService:
                 belts.append(dict(name=name, stack=stack, rate=speed * stack))
         return sorted(belts, key=lambda b: -b["rate"])
 
+    @staticmethod
+    def _beacons(raw):
+        """Per quality tier, what one beacon transmits (distribution_effectivity, +bonus per
+        quality level) and draws (energy_usage * the quality's beacon_power_usage_multiplier)."""
+        b = raw["beacon"]["beacon"]
+        tiers = {}
+        for t in TIERS:
+            q = raw["quality"][t]
+            tiers[t] = dict(effectivity=b["distribution_effectivity"]
+                            + b.get("distribution_effectivity_bonus_per_quality_level", 0) * q["level"],
+                            power_w=qt.parse_energy(b["energy_usage"]) * q.get("beacon_power_usage_multiplier", 1))
+        return dict(slots=b["module_slots"], tiers=tiers)
+
     def items(self):
         return self._data().items
+
+    def beacons(self):
+        return self._data().beacons
 
     def belts(self):
         return self._data().belts
