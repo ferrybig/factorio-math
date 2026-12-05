@@ -1,0 +1,27 @@
+name: Build
+on:
+  workflow_call:
+  push:
+    branches-ignore:
+      - master
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python3 -m webapp.build dist  # every item page, rendered from the committed data dumps and icon sheet
+      - name: Precompress (served by Caddy with precompressed br)
+        run: |
+          command -v brotli >/dev/null || sudo apt-get install -y brotli
+          find dist -type f \( -name '*.html' -o -name '*.js' -o -name '*.css' -o -name '*.json' -o -name '*.svg' -o -name '*.txt' -o -name '*.xml' -o -name '*.map' \) \
+            -size +512c -print0 | xargs -0 brotli --best -k -f --
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: files
+          path: dist

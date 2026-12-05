@@ -6,25 +6,27 @@
   <h1 class="window-title">
     <span class="title-item">{{ icon(item, 32) }}<span>Legendary <span class="q-legendary">{{ item|display }}</span></span></span>
     <span class="drag" aria-hidden="true"></span>
-    <form class="title-search" action="/" method="get" role="search">
+    <form class="title-search" action="/" method="get" role="search" data-search>
       <input class="textfield textfield-small" name="item" list="item-list" placeholder="Other item…"
              aria-label="Other item" autocomplete="off">
-      {% for k, v in options.items() %}<input type="hidden" name="{{ k }}" value="{{ v|int if k == 'research' else v }}">{% endfor %}
     </form>
   </h1>
 
-  <form class="inside-shallow settings" method="get" action="/{{ item }}">
+  <form class="inside-shallow settings" id="settings" data-item="{{ item }}"
+        data-default="{{ default_options.modules }}-{{ default_options.research }}">
     <label>Module quality
       <select class="dropdown" name="modules">
         {% for t in tiers %}<option value="{{ t }}" {% if t == options.modules %}selected{% endif %}>{{ t|display }}</option>{% endfor %}
       </select>
     </label>
     <label>Productivity research
-      <input class="textfield textfield-small" type="number" name="research" min="0" max="10000" step="10"
-             value="{{ options.research|int }}"> %
+      <select class="dropdown" name="research">
+        {% for key, r in research_levels.items() %}<option value="{{ key }}" {% if key == options.research %}selected{% endif %}>{{ r.label }}</option>{% endfor %}
+      </select>
     </label>
-    <button class="btn" type="submit">Recalculate</button>
-    <span class="settings-note">Applies to quality &amp; productivity modules in every machine. Results are cached per setting.</span>
+    <span class="settings-note">Module quality applies to quality &amp; productivity modules in every machine.
+      Late game research means enough productivity research that every capped recipe reaches the +300% cap
+      (the amount needed depends on the machine, e.g. plastic in a cryogenic plant only needs +100%).</span>
   </form>
 
   <div class="inside-deep ranking-wrap">
@@ -127,4 +129,4 @@
 
 <script id="loop-data" type="application/json">{{ {"item": item, "rows": rows, "tiers": tiers, "tierMultiplier": tier_multiplier, "moduleTier": options.modules, "model": model, "icons": icon_data}|tojson }}</script>
 {% endblock %}
-{% block scripts %}<script src="/static/planner.js"></script>{% endblock %}
+{% block scripts %}<script src="{{ static_url('planner.js') }}"></script>{% endblock %}

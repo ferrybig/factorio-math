@@ -42,22 +42,39 @@ pip install -r requirements.txt   # numpy + jinja2, if you don't have them alrea
 python3 -m webapp                 # http://127.0.0.1:8000/  (--host / --port to change)
 ```
 
-`/` asks for an item; `/<item>` (e.g. `/tungsten-plate`) shows every loop ranked with bars
+`/` asks for an item; `/<item>/` (e.g. `/tungsten-plate/`) shows every loop ranked with bars
 for input, area, power and quality modules, all per legendary item so the bars compare
-loops directly. Pick a loop and enter a target rate to get building counts, a flowchart, and
+loops directly. Other settings live in the path, `/<item>/<modules>-<research>/` (e.g.
+`/tungsten-plate/epic-none/`): module quality is one of the five tiers, productivity
+research is `late` (the default: enough research that every capped recipe reaches the +300%
+cap) or `none`. Pick a loop and enter a target rate to get building counts, a flowchart, and
 a belt-load table: every flow (inputs, crafters → recyclers, recycler output per ingredient
 and mixed, total recycler input, outputs) split by quality, with how many belts of the
 chosen type (speeds and max stack size from the dump) it needs. Crafters are counted per
 quality tier; recyclers as one shared area, since they pick their recipe from what's
-inserted and their mixed output is sorted afterwards. The planner state is kept in the URL,
-so links can be shared.
+inserted and their mixed output is sorted afterwards. The planner state is kept in the URL's
+query string, so links can be shared.
+
+### Static site and deployment
+
+```
+python3 -m webapp.build           # every page as plain files in dist/ (~3100 pages, a few seconds)
+```
+
+The site is fully static: the dev server and the build render the same templates for the
+same URLs, and search, "did you mean" suggestions and the settings dropdowns are
+client-side (`webapp/static/search.js`). The host has to serve `<dir>/index.html` for
+`<dir>/` and `404.html` for missing paths (that page offers suggestions for the mistyped
+item). Pushing to `master` builds it in GitHub Actions (`.github/workflows/`), precompresses
+it with brotli and rsyncs it to `factorio-math.ferrybig.nl`.
 
 - `webapp/service.py` — model layer: loads the dumps once and caches `quality_tool.analyze()`
   results in memory and in `.cache/` (one JSON file per item + settings). The cache key
   includes a hash of `quality_tool.py` and the dumps' size/mtime, so editing the math or
   refreshing the dumps invalidates it automatically.
-- `webapp/server.py` — controller: routes, settings parsing, bar scaling (standard-library
-  HTTP server). Also serves `/api/<item>.json` with the raw cached analysis.
+- `webapp/server.py` — controller: routes, page contexts, bar scaling (standard-library
+  HTTP server, for development). Also serves `/api/<item>.json` with the raw cached analysis.
+- `webapp/build.py` — renders every page with the same controller code into `dist/`.
 - `webapp/templates/`, `webapp/static/` — views; `planner.js` scales the per-unit numbers
   to the requested rate and building quality in the browser, and redoes the crafter speed,
   power and area for the chosen beacons (mirroring `modules_for_target_rate`).
