@@ -95,6 +95,8 @@
     if (scroll) planner.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
+  // Enter in a field must not submit (no inline onsubmit: the site's CSP blocks inline handlers)
+  document.getElementById("plan-controls").addEventListener("submit", (event) => event.preventDefault());
   rowEls.forEach((el, i) => el.addEventListener("click", () => select(i, true)));
   [rateEl, perEl, bqEl, beltEl, beaconsEl, beqEl].forEach((el) => el.addEventListener("input", () => { render(); saveState(); }));
 
