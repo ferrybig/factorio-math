@@ -3,21 +3,15 @@
 {% block content %}
 <section class="window dialog">
   <h1 class="window-title"><span>Quality upcycling</span><span class="drag" aria-hidden="true"></span></h1>
-  <form class="inside-shallow dialog-body" action="/" method="get">
+  <form class="inside-shallow dialog-body" action="/" method="get" data-search>
     <label for="item">Calculate the best way to get <b class="q-legendary">legendary</b> items for:</label>
     <input class="textfield" id="item" name="item" list="item-list" autocomplete="off" autofocus
-           placeholder="e.g. tungsten-plate" value="{{ query or '' }}" required>
-    {% if error %}
-    <p class="error">{{ error }}
-      {% if suggestions %}<br>Did you mean
-        {% for s in suggestions %}<a href="/{{ s }}">{{ s|display }}</a>{% if not loop.last %}, {% endif %}{% endfor %}?
-      {% endif %}
-    </p>
-    {% endif %}
+           placeholder="e.g. tungsten-plate" required>
+    <p class="error" id="search-error"{% if not not_found %} hidden{% endif %}>{% if not_found %}That page doesn't exist.{% endif %}</p>
     <div class="examples">
       Try:
       {% for s in ["tungsten-plate", "holmium-plate", "quantum-processor", "processing-unit"] %}
-      <a class="chip" href="/{{ s }}">{{ icon(s, 16) }}{{ s|display }}</a>
+      <a class="chip" href="{{ item_path(s) }}">{{ icon(s, 16) }}{{ s|display }}</a>
       {% endfor %}
     </div>
     <div class="dialog-actions">

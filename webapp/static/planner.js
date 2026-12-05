@@ -1,6 +1,7 @@
 // Build planner for the item page. The server sends every loop's numbers per 1 legendary
 // item/s (row.per_unit); everything here is linear, so the planner only scales them by the
-// requested rate and the building-quality speed multiplier -- no server round-trip.
+// requested rate and the building-quality speed multiplier, and redoes the crafter speed
+// for the chosen beacons (see machineModel) -- no server round-trip.
 (() => {
   const data = JSON.parse(document.getElementById("loop-data").textContent);
   const TIER_COLORS = {
@@ -14,6 +15,9 @@
   const perEl = document.getElementById("plan-per");
   const bqEl = document.getElementById("plan-bq");
   const beltEl = document.getElementById("plan-belt");
+  const beaconsEl = document.getElementById("plan-beacons");
+  const beqEl = document.getElementById("plan-beq");
+  const beaconControls = document.getElementById("plan-beacon-controls");
   const rowEls = [...document.querySelectorAll(".rank-row")];
   let pick = null;
 
@@ -41,12 +45,18 @@
   // ---------- icons (sprite sheet built from the local game install, may be absent) ----------
   const sheet = data.icons;
 
-  function iconHtml(name, size) {
+  const hasQuality = (quality) => quality && quality !== "normal";
+  const badgeSize = (size) => Math.max(6, Math.round(size * 0.45));
+
+  // quality: a non-normal tier gets its badge in the bottom-left corner, like in the game
+  function iconHtml(name, size, quality, cls = "icon") {
     const pos = sheet && sheet.icons[name];
     if (!pos) return "";
     const k = size / sheet.cell;
-    return `<span class="icon" title="${display(name)}" style="width:${size}px;height:${size}px;` +
-      `background-position:-${pos[0] * k}px -${pos[1] * k}px;background-size:${sheet.width * k}px ${sheet.height * k}px"></span>`;
+    const badge = hasQuality(quality) ? iconHtml(`quality-${quality}`, badgeSize(size), null, "icon icon-quality") : "";
+    return `<span class="${cls}${badge ? " has-quality" : ""}" title="${display(name)}${badge ? ` (${quality})` : ""}" ` +
+      `style="width:${size}px;height:${size}px;` +
+      `background-position:-${pos[0] * k}px -${pos[1] * k}px;background-size:${sheet.width * k}px ${sheet.height * k}px">${badge}</span>`;
   }
 
   // ---------- state <-> URL ----------
@@ -55,6 +65,7 @@
   if (params.get("per") === "min") perEl.value = "min";
   if (data.tierMultiplier[params.get("bq")]) bqEl.value = params.get("bq");
   if ([...beltEl.options].some((o) => o.value === params.get("belt"))) beltEl.value = params.get("belt");
+  if (data.tierMultiplier[params.get("beq")]) beqEl.value = params.get("beq");
 
   function saveState() {
     const p = new URLSearchParams(location.search);
@@ -63,11 +74,15 @@
     p.set("per", perEl.value);
     p.set("bq", bqEl.value);
     p.set("belt", beltEl.value);
+    p.set("beacons", beaconsEl.value);
+    p.set("beq", beqEl.value);
     history.replaceState(null, "", `${location.pathname}?${p}`);
   }
 
-  function select(i, scroll, save = true) {
+  // picking another loop resets the beacon count to that loop's default
+  function select(i, scroll, save = true, beacons = null) {
     if (!data.rows[i]) return;
+    if (i !== pick || beacons !== null) beaconsEl.value = beacons ?? data.rows[i].per_unit.beacons_in_range;
     pick = i;
     rowEls.forEach((el, j) => {
       el.classList.toggle("selected", j === i);
@@ -81,12 +96,38 @@
   }
 
   rowEls.forEach((el, i) => el.addEventListener("click", () => select(i, true)));
-  [rateEl, perEl, bqEl, beltEl].forEach((el) => el.addEventListener("input", () => { render(); saveState(); }));
+  [rateEl, perEl, bqEl, beltEl, beaconsEl, beqEl].forEach((el) => el.addEventListener("input", () => { render(); saveState(); }));
 
   // ---------- rendering ----------
   function card(label, value, sub, icon = "") {
     return `<div class="card"><div class="card-label">${label}</div>` +
       `<div class="card-value">${icon}${value}</div>${sub ? `<div class="card-sub">${sub}</div>` : ""}</div>`;
+  }
+
+  // area a beacon ring adds per crafter, in rows of tiles (quality_tool.beacon_v_addition)
+  function beaconRows(h, n) {
+    if (n <= 0) return 0;
+    if (n === 1 && h !== 5) return 1;
+    return n <= 4 ? 1.75 : 2.5;
+  }
+
+  // Mirrors quality_tool.modules_for_target_rate for n beacons of quality beq in range of
+  // each crafter. Per 1 legendary item/s with normal-quality buildings. Beacons themselves
+  // aren't counted (that depends on the layout); power assumes ~2 per crafter.
+  function machineModel(row, n, beq) {
+    const pu = row.per_unit, m = data.model, beacon = m.beacons.tiers[beq];
+    n = pu.beacon_eligible ? n : 0;
+    const reach = n > 0 ? beacon.effectivity * Math.sqrt(n) * m.beacons.slots : 0;
+    const speed = Math.max(m.min_speed, 1 + pu.module_speed + reach * m.speed_module);
+    const consumption = Math.max(m.min_consumption, 1 + pu.module_consumption + reach * m.speed_module_consumption);
+    const crafters = pu.craft_machines_base.map((x) => x / speed);
+    const nCrafters = sum(crafters), nRecyclers = sum(pu.recycle_machines);
+    const beaconsForPower = nCrafters * Math.min(m.beacons_for_power, n);
+    return {
+      n, crafters,
+      power: nCrafters * pu.crafter_base_w * consumption + nRecyclers * pu.recycler_w + beaconsForPower * beacon.power_w,
+      area: nCrafters * pu.craft_h * (pu.craft_v + beaconRows(pu.craft_h, n)) + nRecyclers * pu.recycler_tiles,
+    };
   }
 
   function render() {
@@ -96,51 +137,62 @@
     const unit = perMin ? "/min" : "/s";
     const perSec = Math.max(0, parseFloat(rateEl.value) || 0) / (perMin ? 60 : 1);
     const flow = perSec * (perMin ? 60 : 1);    // per-unit flows -> chosen display unit
-    const k = perSec / data.tierMultiplier[bqEl.value];   // machine counts shrink with building speed
+    const bq = bqEl.value, mq = data.moduleTier, beq = beqEl.value;
+    const k = perSec / data.tierMultiplier[bq];   // machine counts shrink with building speed
 
-    const crafters = pu.craft_machines.map((x) => x * k);
+    beaconControls.style.display = pu.beacon_eligible ? "" : "none";
+    const nIn = Math.min(20, Math.max(0, Math.round(parseFloat(beaconsEl.value))));
+    const model = machineModel(row, isFinite(nIn) ? nIn : pu.beacons_in_range, beq);
+    const crafters = model.crafters.map((x) => x * k);
     const recyclers = pu.recycle_machines.map((x) => x * k);
-    // beacons are shared per crafter, so split them over the tiers like the crafters
     const totalCrafters = sum(crafters);
-    const beacons = crafters.map((x) => (totalCrafters ? pu.beacons * k * x / totalCrafters : 0));
     const nCrafters = sum(crafters.map(whole));
     // recyclers pick their recipe from whatever is inserted, so they're one shared area:
     // round up once over all qualities, not per quality like the crafters
     const nRecyclers = whole(sum(recyclers));
-    const nBeacons = sum(beacons.map(whole));
     const qualityModules = nCrafters * row.n_qual + nRecyclers * row.recycler_slots;
-    const [power, powerUnit] = fmtPower(pu.power_w * k);
+    const [power, powerUnit] = fmtPower(model.power * k);
     const kindName = { extract: "extraction loop", self: "self loop", decay: "recycle-only loop" }[pu.kind];
+    const slots = data.model.beacons.slots;
 
     document.getElementById("plan-title").innerHTML =
       `Build plan: <span class="q-legendary">${display(row.name)}</span> ${kindName}`;
 
-    let cards = card("Crafting machines", fmt(nCrafters), `${display(row.machine)} · exact ${fmt(totalCrafters)}`, iconHtml(row.machine, 24));
-    cards += card("Recyclers", fmt(nRecyclers), `one shared area · exact ${fmt(sum(recyclers))}`, iconHtml("recycler", 24));
+    const noCraft = pu.recycle_only;   // recyclers only, no crafter stage
+    let cards = noCraft ? "" :
+      card("Crafting machines", fmt(nCrafters), `${display(row.machine)} · exact ${fmt(totalCrafters)}`, iconHtml(row.machine, 24, bq));
+    cards += card("Recyclers", fmt(nRecyclers), `one shared area · exact ${fmt(sum(recyclers))}`, iconHtml("recycler", 24, bq));
     cards += card("Quality modules", fmt(qualityModules),
-      `${row.n_qual} per crafter, ${row.recycler_slots} per recycler`, iconHtml("quality-module-3", 24));
+      noCraft ? `${row.recycler_slots} per recycler` : `${row.n_qual} per crafter, ${row.recycler_slots} per recycler`,
+      iconHtml("quality-module-3", 24, mq));
     if (row.n_prod) {
-      cards += card("Productivity modules", fmt(nCrafters * row.n_prod), `${row.n_prod} per crafter`, iconHtml("productivity-module-3", 24));
+      cards += card("Productivity modules", fmt(nCrafters * row.n_prod), `${row.n_prod} per crafter`, iconHtml("productivity-module-3", 24, mq));
     }
-    if (nBeacons) {
-      cards += card("Beacons", fmt(nBeacons), `2 speed modules each, ${pu.beacons_per_machine} reach each crafter`, iconHtml("beacon", 24));
+    if (model.n) {
+      cards += card("Beacons in range", `${model.n} <small>per crafter</small>`,
+        `${slots} ${iconHtml("speed-module-3", 16, mq)} each · the total depends on your layout`, iconHtml("beacon", 24, beq));
     }
     cards += card("Power", `${power} ${powerUnit}`,
-      row.machine_electric ? "at full load" : `incl. ${display(row.machine)} fuel (+20% for spoilage)`);
-    cards += card("Area", `~${fmt(pu.size * row.size_penalty * k)}`, `tiles · ${row.host}`);
+      (noCraft || row.machine_electric ? "at full load" : `incl. ${display(row.machine)} fuel (+20% for spoilage)`) +
+      (model.n ? ` · beacons ≈ ${Math.min(data.model.beacons_for_power, model.n)} per crafter` : ""));
+    cards += card("Area", `~${fmt(model.area * row.size_penalty * k)}`, `tiles · ${row.host}`);
     document.getElementById("plan-summary").innerHTML = cards;
 
     renderBelts(row, pu, perSec, flow, unit);
     renderTable(row, pu, crafters, recyclers, flow, unit);
     if (pu.kind === "decay") renderDecayFlow(row, pu, crafters, recyclers, flow, unit);
-    else renderFlow(row, pu, crafters, recyclers, beacons, flow, unit);
+    else renderFlow(row, pu, crafters, recyclers, model.n, flow, unit);
 
-    const bq = bqEl.value;
-    document.getElementById("plan-note").textContent =
+    document.getElementById("plan-note").textContent = noCraft ?
+      `Recyclers only: ${display(row.name)} has no recipe of its own, so normal ${display(row.name)} goes ` +
+      `straight into recyclers with ${row.recycler_slots} ${mq} quality modules, and everything below ` +
+      `legendary is recycled again. Recyclers round up once, as one shared area. ` +
+      `${bq} buildings run ${data.tierMultiplier[bq]}× faster than normal ones. ` +
+      `Power and area are estimates; input and output rates are exact for this model.` :
       `Crafter counts round up per quality tier (each tier is its own production line); recyclers ` +
       `round up once, as one shared area whose mixed output is sorted afterwards. ` +
       `Crafters: ${display(row.machine)} with ${row.n_qual} quality${row.n_prod ? ` + ${row.n_prod} productivity` : ""} modules` +
-      `${pu.beacons_per_machine ? ` and ${pu.beacons_per_machine} speed beacons` : ""}; ` +
+      `${model.n ? ` and ${model.n} ${beq} beacons in range (${slots} ${mq} speed modules each)` : ""}; ` +
       `${bq} buildings run ${data.tierMultiplier[bq]}× faster than normal ones. ` +
       `Power and area are estimates; input and output rates are exact for this model.`;
   }
@@ -160,20 +212,21 @@
     }
     // crafters -> recyclers (a self/decay loop keeps its legendary items instead)
     const toRecyclers = tiers.map((_, t) => (kind !== "extract" && t === top ? 0 : colSum(pu.craft_edges, t)));
-    lines.push([`${iconHtml(row.machine, 16)}${display(row.machine)}s → recyclers`, toRecyclers]);
+    const bq = bqEl.value;
+    if (!pu.recycle_only) lines.push([`${iconHtml(row.machine, 16, bq)}${display(row.machine)}s → recyclers`, toRecyclers]);
     if (kind === "decay") {
       const loop = tiers.map((_, t) => (t === top ? 0 : colSum(pu.recycle_edges, t)));
-      lines.push([`${iconHtml("recycler", 16)}Recyclers → recyclers (loop)`, loop]);
+      lines.push([`${iconHtml("recycler", 16, bq)}Recyclers → recyclers (loop)`, loop]);
     } else {
       // recycler output per ingredient, mixed on the belt until it's sorted by quality
       const items = pu.inputs.filter((i) => i.type === "item");
       const perIngredient = items.map((i) => tiers.map((_, t) => colSum(pu.recycle_edges, t) * i.amount));
-      items.forEach((i, n) => lines.push([`${iconHtml("recycler", 16)}Recyclers → ${display(i.name)}`, perIngredient[n]]));
+      items.forEach((i, n) => lines.push([`${iconHtml("recycler", 16, bq)}Recyclers → ${display(i.name)}`, perIngredient[n]]));
       if (items.length > 1) {
         lines.push(["Recycler output, all mixed", tiers.map((_, t) => sum(perIngredient.map((v) => v[t]))), false, true]);
       }
     }
-    lines.push([`${iconHtml("recycler", 16)}Recycler input, all qualities`, pu.recycled, false, true]);
+    lines.push([`${iconHtml("recycler", 16, bq)}Recycler input, all qualities`, pu.recycled, false, true]);
     for (const out of pu.outputs) {
       lines.push([`${iconHtml(out.name, 16)}${display(out.name)} <span class="exact">out${out.target ? "" : ", by-product"}</span>`, atTier(top, out.rate)]);
     }
@@ -195,17 +248,20 @@
   function renderTable(row, pu, crafters, recyclers, flow, unit) {
     const exact = (x) => (x > 0 ? `<span class="exact">${fmt(x)}</span>` : "");
     const back = pu.kind === "decay" ? "Items back" : "Sets back";
-    let html = `<thead><tr><th>Quality</th><th>${display(row.machine)}s</th><th>Crafts${unit}</th>` +
-      `<th>Items made${unit}</th><th>Recycler share</th><th>Recycled${unit}</th><th>${back}${unit}</th></tr></thead><tbody>`;
+    const craft = !pu.recycle_only;   // a recyclers-only loop has no crafter columns
+    let html = `<thead><tr><th>Quality</th>` +
+      (craft ? `<th>${display(row.machine)}s</th><th>Crafts${unit}</th><th>Items made${unit}</th>` : `<th>Fed in${unit}</th>`) +
+      `<th>Recycler share</th><th>Recycled${unit}</th><th>${back}${unit}</th></tr></thead><tbody>`;
     data.tiers.forEach((t, i) => {
       html += `<tr><td class="q-${t}">${iconHtml(`quality-${t}`, 16)} ${display(t)}</td>` +
-        `<td>${whole(crafters[i])}${exact(crafters[i])}</td>` +
-        `<td>${fmt(pu.crafts[i] * flow)}</td><td>${fmt(pu.items[i] * flow)}</td>` +
+        (craft ? `<td>${whole(crafters[i])}${exact(crafters[i])}</td><td>${fmt(pu.crafts[i] * flow)}</td>` : "") +
+        `<td>${fmt(pu.items[i] * flow)}</td>` +
         `<td>${fmt(recyclers[i])}</td>` +
         `<td>${fmt(pu.recycled[i] * flow)}</td><td>${fmt(pu.returned[i] * flow)}</td></tr>`;
     });
-    html += `</tbody><tfoot><tr><td>Total</td><td>${sum(crafters.map(whole))}</td>` +
-      `<td>${fmt(sum(pu.crafts) * flow)}</td><td>${fmt(sum(pu.items) * flow)}</td>` +
+    html += `</tbody><tfoot><tr><td>Total</td>` +
+      (craft ? `<td>${sum(crafters.map(whole))}</td><td>${fmt(sum(pu.crafts) * flow)}</td>` : "") +
+      `<td>${fmt(sum(pu.items) * flow)}</td>` +
       `<td>${whole(sum(recyclers))}${exact(sum(recyclers))}</td><td>${fmt(sum(pu.recycled) * flow)}</td>` +
       `<td>${fmt(sum(pu.returned) * flow)}</td></tr></tfoot>`;
     document.getElementById("plan-tiers").innerHTML = html;
@@ -223,13 +279,17 @@
     parent.append(el("text", { x, y, "font-size": 12, fill: "#e8e8e8", ...attrs }, str));
   }
 
-  // nested <svg> viewing one cell of the sprite sheet
-  function icon(parent, name, x, y, size) {
+  // nested <svg> viewing one cell of the sprite sheet, plus the quality badge (see iconHtml)
+  function icon(parent, name, x, y, size, quality) {
     const pos = sheet && sheet.icons[name];
     if (!pos) return false;
     const s = el("svg", { x, y, width: size, height: size, viewBox: `${pos[0]} ${pos[1]} ${sheet.cell} ${sheet.cell}` });
     s.append(el("image", { href: sheet.url, width: sheet.width, height: sheet.height }));
     parent.append(s);
+    if (hasQuality(quality)) {
+      const b = badgeSize(size);
+      icon(parent, `quality-${quality}`, x, y + size - b, b);
+    }
     return true;
   }
 
@@ -280,6 +340,7 @@
 
   // header strip: quality icon + name, then the machine's modules (icon ×count)
   function machineBox(svg, x, y, w, h, tier, machine, modules, count, exact, rateText, faded) {
+    const bq = bqEl.value, mq = data.moduleTier;
     const color = TIER_COLORS[tier];
     const g = el("g", { opacity: faded ? 0.3 : 1 });
     g.append(el("rect", { x, y, width: w, height: h, fill: "#242324", stroke: color, "stroke-width": 2 }));
@@ -291,13 +352,13 @@
       if (!n) continue;
       text(g, mx, y + 14, `×${n}`, { "text-anchor": "end", "font-size": 10, "font-weight": 700, fill: "#fff" });
       mx -= 6 + 3 * String(n).length + 6;
-      if (!icon(g, name, mx - 13, y + 3, 14)) text(g, mx, y + 14, name.startsWith("quality") ? "Q" : "P", { "text-anchor": "end", "font-size": 10, fill: "#fff" });
+      if (!icon(g, name, mx - 13, y + 3, 14, mq)) text(g, mx, y + 14, name.startsWith("quality") ? "Q" : "P", { "text-anchor": "end", "font-size": 10, fill: "#fff" });
       mx -= 18;
     }
     if (faded) {
       text(g, x + w / 2, y + 48, "none", { "text-anchor": "middle", fill: "#cfcfcf" });
     } else {
-      const hasIcon = icon(g, machine, x + 6, y + 23, 28);
+      const hasIcon = icon(g, machine, x + 6, y + 23, 28, bq);
       const tx = x + (hasIcon ? 40 : 8);
       text(g, tx, y + 43, `${count} ×`, { "font-size": 18, "font-weight": 700, fill: "#fff" });
       text(g, x + w - 6, y + 42, `(${fmt(exact)})`, { "text-anchor": "end", "font-size": 11, fill: "#9c9a96" });
@@ -306,19 +367,20 @@
     svg.append(g);
   }
 
-  function beaconBox(svg, x, y, w, h, count) {
+  // beacons in range of each crafter below (not a count: that depends on the layout)
+  function beaconBox(svg, x, y, w, h, n) {
     const g = el("g", {});
     g.append(el("rect", { x, y, width: w, height: h, fill: "#1d2a36", stroke: BEACON_COLOR, "stroke-width": 1.5 }));
-    const hasIcon = icon(g, "beacon", x + 5, y + 4, h - 8);
-    text(g, x + (hasIcon ? h + 2 : 8), y + h / 2 + 5, hasIcon ? `${count} ×` : `${count} × beacon`,
+    const hasIcon = icon(g, "beacon", x + 5, y + 4, h - 8, beqEl.value);
+    text(g, x + (hasIcon ? h + 2 : 8), y + h / 2 + 5, `${n} in range`,
       { "font-size": 13, "font-weight": 700, fill: "#fff" });
-    if (icon(g, "speed-module-3", x + w - 34, y + 9, 14)) {
-      text(g, x + w - 6, y + 21, "×2", { "text-anchor": "end", "font-size": 10, "font-weight": 700, fill: "#fff" });
+    if (icon(g, "speed-module-3", x + w - 34, y + 9, 14, data.moduleTier)) {
+      text(g, x + w - 6, y + 21, `×${data.model.beacons.slots}`, { "text-anchor": "end", "font-size": 10, "font-weight": 700, fill: "#fff" });
     }
     svg.append(g);
   }
 
-  function renderFlow(row, pu, crafters, recyclers, beacons, flow, unit) {
+  function renderFlow(row, pu, crafters, recyclers, beaconsInRange, flow, unit) {
     const svg = document.getElementById("plan-flow");
     svg.replaceChildren();
     const tiers = data.tiers, top = tiers.length - 1;
@@ -335,7 +397,7 @@
       note: inp.type === "fluid" ? "fluid, every craft" : "normal",
     }));
     const inH = listBox(svg, x0 - 24, 8, 3 * colW + 2 * gap + 24, "Inputs", inLines);
-    const hasBeacons = sum(beacons) > 1e-9;
+    const hasBeacons = beaconsInRange > 0;
     const beaconY = 8 + inH + 26, beaconH = 32;
     const craftY = hasBeacons ? beaconY + beaconH + 34 : 8 + inH + 34;
     const recY = craftY + boxH + 180;
@@ -353,10 +415,10 @@
         machineBox(svg, x, recY, colW, boxH, t, "recycler", recModules, whole(recyclers[i]), recyclers[i],
           `${fmt(pu.recycled[i] * flow)} items${unit} in`, recyclers[i] < 1e-9);
       }
-      if (hasBeacons && beacons[i] > 1e-9) {
-        beaconBox(svg, x, beaconY, colW, beaconH, whole(beacons[i]));
+      if (hasBeacons && crafters[i] > 1e-9) {
+        beaconBox(svg, x, beaconY, colW, beaconH, beaconsInRange);
         edge(svg, `M${x + colW / 2},${beaconY + beaconH} V${craftY - 2}`, BEACON_COLOR, 2,
-          `${whole(beacons[i])} beacons speed up the ${t} ${machine}s`, true);
+          `${beaconsInRange} ${beqEl.value} beacons in range of every ${t} ${machine}`, true);
       }
     });
 
@@ -425,24 +487,30 @@
     }));
     const inH = listBox(svg, x0 - 24, 8, 3 * colW + 64, "Inputs", inLines);
     const craftY = 8 + inH + 34;
-    const poolX = x0 + colW + 120, poolW = 300, poolY = craftY + boxH + 110;
+    const poolX = x0 + colW + 120, poolW = 300, poolY = craftY + (pu.recycle_only ? 40 : boxH + 110);
     const loopDepth = 30 + top * 16;
     const outX = W - 16 - outW, outY = craftY;
 
+    if (pu.recycle_only) {
+      // no crafter: the normal items go straight into the recyclers
+      edge(svg, `M${x0 - 16},${8 + inH} V${poolY + boxH / 2} H${poolX - 2}`, "#cfcfcf", 2,
+        `Normal ${display(row.name)} into the recyclers: ${fmt(pu.inputs[0].rate * flow)}${unit}`);
+    } else {
     edge(svg, `M${x0 - 16},${8 + inH} V${craftY + boxH / 2} H${x0 - 2}`, "#cfcfcf", 2, "Normal-quality inputs");
     machineBox(svg, x0, craftY, colW, boxH, "normal", row.machine,
       [["quality-module-3", row.n_qual], ["productivity-module-3", row.n_prod]],
       whole(crafters[0]), crafters[0], `${fmt(pu.crafts[0] * flow)} crafts${unit}`, false);
+    }
 
     // the shared recycler area
     const g = el("g", {});
     g.append(el("rect", { x: poolX, y: poolY, width: poolW, height: boxH, fill: "#242324", stroke: "#cfcfcf", "stroke-width": 2 }));
     g.append(el("rect", { x: poolX + 1, y: poolY + 1, width: poolW - 2, height: 18, fill: "#cfcfcf", opacity: 0.15 }));
     text(g, poolX + 8, poolY + 14, "RECYCLERS · ONE SHARED AREA, ALL QUALITIES", { "font-size": 10, "font-weight": 700, fill: "#ffe6c0" });
-    if (icon(g, "quality-module-3", poolX + poolW - 34, poolY + 3, 14)) {
+    if (icon(g, "quality-module-3", poolX + poolW - 34, poolY + 3, 14, data.moduleTier)) {
       text(g, poolX + poolW - 4, poolY + 14, `×${row.recycler_slots}`, { "text-anchor": "end", "font-size": 10, "font-weight": 700, fill: "#fff" });
     }
-    const hasIcon = icon(g, "recycler", poolX + 8, poolY + 23, 28);
+    const hasIcon = icon(g, "recycler", poolX + 8, poolY + 23, 28, bqEl.value);
     text(g, poolX + (hasIcon ? 42 : 8), poolY + 43, `${whole(sum(recyclers))} ×`, { "font-size": 18, "font-weight": 700, fill: "#fff" });
     text(g, poolX + poolW - 8, poolY + 42, `(${fmt(sum(recyclers))})`, { "text-anchor": "end", "font-size": 11, fill: "#9c9a96" });
     text(g, poolX + 8, poolY + boxH - 8, `${fmt(sum(pu.recycled) * flow)} items${unit} in, all qualities`, { "font-size": 11, fill: "#d6d3ce" });
@@ -505,6 +573,7 @@
 
   // ---------- initial selection ----------
   const fromUrl = parseInt(params.get("pick"), 10);
-  if (params.has("pick") && data.rows[fromUrl]) select(fromUrl, false, false);
+  const beaconsFromUrl = params.has("beacons") ? params.get("beacons") : null;
+  if (params.has("pick") && data.rows[fromUrl]) select(fromUrl, false, false, beaconsFromUrl);
   else if (data.rows.length) select(0, false, false);
 })();

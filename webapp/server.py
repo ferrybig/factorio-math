@@ -3,21 +3,22 @@ Controller for the web UI: routes requests, asks AnalysisService (the model) for
 results, and renders the Jinja templates (the views). Standard library HTTP server, so
 the only dependencies are the ones quality_tool.py already needs plus jinja2.
 
-Routes:
-    GET /                     search dialog (/?item=x redirects to /x)
-    GET /<item>               ranked loops for that item + build planner
-    GET /api/items.json       item names the search box suggests
-    GET /api/<item>.json      the raw cached analysis
-    GET /static/<file>        CSS/JS
-Options on /<item> and /api/<item>.json: ?modules=<tier>&research=<percent>
+Routes (the same URLs `python3 -m webapp.build` writes as static files):
+    GET /                             search dialog
+    GET /<item>/                      ranked loops + build planner, default settings
+    GET /<item>/<modules>-<research>/ the same for other settings, e.g. /tungsten-plate/epic-none/
+    GET /items.json                   item names the search box suggests
+    GET /static/<file>                CSS/JS/icons
+    GET /api/<item>.json              the raw cached analysis (dev server only)
 """
 import argparse
+import hashlib
 import json
 import mimetypes
 import os
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, unquote
+from urllib.parse import quote, urlsplit, unquote
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup, escape
@@ -130,64 +131,89 @@ def format_number(x):
 templates.filters["num"] = format_number
 
 
+def item_path(item, options=svc.DEFAULT_OPTIONS):
+    """URL of an item page: /<item>/ for the default settings, /<item>/<modules>-<research>/
+    otherwise. Paths only (no query string), so the static build can write every page."""
+    slug = svc.options_slug(options)
+    return f"/{quote(item)}/" + (f"{slug}/" if slug else "")
+
+
+def static_url(rel):
+    """/static/<rel>?v=<content hash>, so a deploy never mixes new pages with cached assets."""
+    with open(os.path.join(STATIC_DIR, rel), "rb") as f:
+        return f"/static/{rel}?v={hashlib.sha256(f.read()).hexdigest()[:10]}"
+
+
+templates.globals["item_path"] = item_path
+templates.globals["static_url"] = static_url
+
+
+def item_context(service, item, options):
+    """Everything item.html needs, or None when the item has no loop."""
+    result = service.analysis(item, options)
+    rows = result["rows"]
+    if not rows:
+        return None
+    # what planner.js needs to redo modules_for_target_rate for another beacon setup
+    model = dict(beacons=service.beacons(),
+                 speed_module=svc.SPEED_MODULE_3 * svc.TIER_MULTIPLIER[options["modules"]],
+                 speed_module_consumption=svc.qt.SPEED_MODULE_CONSUMPTION,
+                 min_speed=svc.qt.MIN_SPEED, min_consumption=svc.qt.MIN_CONSUMPTION,
+                 beacons_for_power=svc.qt.BEACONS_PER_CRAFTER_FOR_POWER)
+    return dict(item=item, options=options, rows=rows, model=model,
+                bars=bar_rows(rows), dominated=dominated_by(rows), metrics=METRICS,
+                tiers=svc.TIERS, tier_multiplier=svc.TIER_MULTIPLIER, belts=service.belts(),
+                research_levels=svc.RESEARCH_LEVELS, default_options=svc.DEFAULT_OPTIONS,
+                icon_data=icon_subset(rows, item))
+
+
+def render(template, **context):
+    context["icon_sheet"] = ICON_SHEET
+    return templates.get_template(template).render(**context)
+
+
 class Handler(BaseHTTPRequestHandler):
+    """Development server. It serves the same URLs as the static build (webapp.build), so
+    there are no query-string routes: search and "not found" are handled in search.js."""
     service: svc.AnalysisService = None   # set by serve()
     server_version = "LegendaryPlanner/1"
 
     def do_GET(self):
-        url = urlsplit(self.path)
-        path = unquote(url.path)
-        query = dict(parse_qsl(url.query))
+        path = unquote(urlsplit(self.path).path)
         try:
             if path == "/":
-                if query.get("item"):
-                    return self.redirect_to_item(query.pop("item"), query)
-                return self.render("index.html", items=self.service.items())
+                return self.send_html(HTTPStatus.OK, render("index.html"))
             if path.startswith("/static/"):
                 return self.send_static(path[len("/static/"):])
-            if path == "/api/items.json":
-                return self.send_json(self.service.items())
-            if path.startswith("/api/") and path.endswith(".json"):
+            if path == "/items.json":
+                return self.send_json(self.service.site_items())
+            if path.startswith("/api/") and path.endswith(".json"):   # dev only, not in the build
                 item = svc.normalize_item(path[len("/api/"):-len(".json")])
-                return self.send_json(self.service.analysis(item, svc.parse_options(query)))
+                return self.send_json(self.service.analysis(item, svc.DEFAULT_OPTIONS))
             if path == "/favicon.ico":
                 return self.send_static("favicon.svg")
-            return self.item_page(path.strip("/"), query)
+            return self.item_page(path)
         except BrokenPipeError:
             pass
 
-    def item_page(self, raw_item, query):
-        item = svc.normalize_item(raw_item)
-        if not item or "/" in item:
-            return self.render("index.html", status=HTTPStatus.NOT_FOUND, items=self.service.items(),
-                               error="That doesn't look like an item name.")
-        if item != raw_item:
-            return self.redirect_to_item(item, query)
-        options = svc.parse_options(query)
-        result = self.service.analysis(item, options)
-        if not result["rows"]:
-            return self.render("index.html", status=HTTPStatus.NOT_FOUND, items=self.service.items(),
-                               query=item, suggestions=self.service.suggestions(item),
-                               error=f"No craft + recycle loop found for “{item}”.")
-        rows = result["rows"]
-        return self.render("item.html", item=item, options=options, rows=rows,
-                           bars=bar_rows(rows), dominated=dominated_by(rows), metrics=METRICS,
-                           tiers=svc.TIERS, tier_multiplier=svc.TIER_MULTIPLIER, belts=self.service.belts(),
-                           icon_data=icon_subset(rows, item), items=self.service.items())
+    def item_page(self, path):
+        parts = path.strip("/").split("/")
+        options = svc.parse_options_slug(parts[1]) if len(parts) == 2 else (svc.DEFAULT_OPTIONS if len(parts) == 1 else None)
+        if options is None or parts[0] not in self.service.site_items():
+            return self.send_html(HTTPStatus.NOT_FOUND, render("index.html", not_found=True))
+        target = item_path(parts[0], options)
+        if quote(path) != target:   # missing trailing slash, or the default options spelled out
+            return self.redirect(target)
+        self.send_html(HTTPStatus.OK, render("item.html", **item_context(self.service, parts[0], options)))
 
-    def redirect_to_item(self, item, query):
-        location = "/" + quote(svc.normalize_item(item))
-        if query:
-            location += "?" + urlencode(query)
-        self.send_response(HTTPStatus.FOUND)
+    def redirect(self, location):
+        self.send_response(HTTPStatus.MOVED_PERMANENTLY)
         self.send_header("Location", location)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def render(self, template, status=HTTPStatus.OK, **context):
-        context["icon_sheet"] = ICON_SHEET
-        body = templates.get_template(template).render(**context).encode()
-        self.send_body(status, "text/html; charset=utf-8", body)
+    def send_html(self, status, html):
+        self.send_body(status, "text/html; charset=utf-8", html.encode())
 
     def send_json(self, data):
         self.send_body(HTTPStatus.OK, "application/json", json.dumps(data).encode())
@@ -222,7 +248,7 @@ def serve():
 
     Handler.service = svc.AnalysisService()
     print("Loading game data...", flush=True)
-    Handler.service.items()   # load the dumps now rather than on the first request
+    Handler.service.site_items()   # load the dumps now rather than on the first request
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Serving on http://{args.host}:{args.port}/", flush=True)
     try:

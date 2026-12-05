@@ -1,0 +1,32 @@
+name: Deploy
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+  deploy:
+    needs: [build]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: Deploy
+      cancel-in-progress: true
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: files
+          path: tmp
+      # The key is forced on the server to rrsync (write-only) rooted at /var/www/factorio-math.ferrybig.nl/latest,
+      # so TARGET is "." (the root of that directory).
+      - name: ssh publish
+        uses: easingthemes/ssh-deploy@01a39e33483634cbd7ac99020c55b72ca7f098fe
+        with:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          REMOTE_HOST: cloud1.dev.ferrybig.nl
+          REMOTE_USER: deploybot
+          REMOTE_PORT: 22
+          SOURCE: tmp/
+          TARGET: .
+          ARGS: -r -l -0 -v --checksum --delete-delay

@@ -6,25 +6,27 @@
   <h1 class="window-title">
     <span class="title-item">{{ icon(item, 32) }}<span>Legendary <span class="q-legendary">{{ item|display }}</span></span></span>
     <span class="drag" aria-hidden="true"></span>
-    <form class="title-search" action="/" method="get" role="search">
+    <form class="title-search" action="/" method="get" role="search" data-search>
       <input class="textfield textfield-small" name="item" list="item-list" placeholder="Other item…"
              aria-label="Other item" autocomplete="off">
-      {% for k, v in options.items() %}<input type="hidden" name="{{ k }}" value="{{ v|int if k == 'research' else v }}">{% endfor %}
     </form>
   </h1>
 
-  <form class="inside-shallow settings" method="get" action="/{{ item }}">
+  <form class="inside-shallow settings" id="settings" data-item="{{ item }}"
+        data-default="{{ default_options.modules }}-{{ default_options.research }}">
     <label>Module quality
       <select class="dropdown" name="modules">
         {% for t in tiers %}<option value="{{ t }}" {% if t == options.modules %}selected{% endif %}>{{ t|display }}</option>{% endfor %}
       </select>
     </label>
     <label>Productivity research
-      <input class="textfield textfield-small" type="number" name="research" min="0" max="10000" step="10"
-             value="{{ options.research|int }}"> %
+      <select class="dropdown" name="research">
+        {% for key, r in research_levels.items() %}<option value="{{ key }}" {% if key == options.research %}selected{% endif %}>{{ r.label }}</option>{% endfor %}
+      </select>
     </label>
-    <button class="btn" type="submit">Recalculate</button>
-    <span class="settings-note">Applies to quality &amp; productivity modules in every machine. Results are cached per setting.</span>
+    <span class="settings-note">Module quality applies to quality &amp; productivity modules in every machine.
+      Late game research means enough productivity research that every capped recipe reaches the +300% cap
+      (the amount needed depends on the machine, e.g. plastic in a cryogenic plant only needs +100%).</span>
   </form>
 
   <div class="inside-deep ranking-wrap">
@@ -43,6 +45,8 @@
             {{ icon(r.name, 24) }}{{ r.name|display }}
             {% if r.mode == "ingredient" %}
             <span class="badge badge-extract" title="Craft {{ r.name|display }} from {{ item|display }} and recycle it, at every quality, to extract legendary {{ item|display }}">extract</span>
+            {% elif r.per_unit.kind == "decay" and r.per_unit.recycle_only %}
+            <span class="badge badge-decay" title="{{ item|display }} has no recipe of its own and recycling it gives back {{ item|display }} itself: feed normal ones into recyclers and recycle the non-legendary ones over and over">recycle only</span>
             {% elif r.per_unit.kind == "decay" %}
             <span class="badge badge-decay" title="Recycling {{ item|display }} gives back {{ item|display }} itself: craft once, then recycle the non-legendary ones over and over">recycle only</span>
             {% else %}
@@ -50,7 +54,8 @@
             {% endif %}
           </div>
           <div class="rank-meta">
-            {{ icon(r.machine, 16) }}{{ r.machine|display }} · {{ r.n_qual }}×Q{% if r.n_prod %} {{ r.n_prod }}×P{% endif %}
+            {% if r.per_unit.recycle_only %}{{ icon("recycler", 16) }}Recyclers only · {{ r.recycler_slots }}×Q
+            {% else %}{{ icon(r.machine, 16) }}{{ r.machine|display }} · {{ r.n_qual }}×Q{% if r.n_prod %} {{ r.n_prod }}×P{% endif %}{% endif %}
             · {{ r.host }}{% if r.imports %} · imports {{ r.imports|join(", ") }}{% endif %}
           </div>
           {% if r.tags or dominated[i] is not none %}<div class="rank-tags">
@@ -77,8 +82,9 @@
   <p class="note">
     Bars compare the loops per legendary item: a full bar is the best loop, ×N means N times the best
     loop's need (bar filled 1/N). Hover a bar for the number. Greyed-out loops are beaten on every
-    bar by another loop. Area and module counts assume normal-quality buildings and 8 legendary speed
-    beacons on all-productivity crafters.
+    bar by another loop. Area and module counts assume normal-quality buildings, and legendary
+    speed beacons in range of every all-productivity crafter: 8 around a 3×3 or 4×4 building, 10
+    around a 5×5, 3 on Aquilo (the planner lets you change both).
   </p>
 </section>
 
@@ -104,6 +110,13 @@
         {% for b in belts %}<option value="{{ b.rate|round(3) }}"{% if loop.first %} selected{% endif %}>{{ b.name|display }}{% if b.stack > 1 %}, stacked ×{{ b.stack }}{% endif %} ({{ b.rate|int }}/s)</option>{% endfor %}
       </select>
     </label>
+    <label id="plan-beacon-controls" title="How many beacons fit around a crafter depends on your layout">with
+      <input class="textfield textfield-tiny" type="number" id="plan-beacons" min="0" max="20" step="1" value="8">
+      <select class="dropdown" id="plan-beq">
+        {% for t in tiers %}<option value="{{ t }}"{% if t == "legendary" %} selected{% endif %}>{{ t }}</option>{% endfor %}
+      </select>
+      beacons in range of each crafter
+    </label>
   </form>
   <div id="plan-summary" class="plan-cards"></div>
   <div class="inside-deep flow-wrap"><svg id="plan-flow" role="img" aria-label="Flowchart of the quality loop"></svg></div>
@@ -114,6 +127,6 @@
   <p class="note" id="plan-note"></p>
 </section>
 
-<script id="loop-data" type="application/json">{{ {"item": item, "rows": rows, "tiers": tiers, "tierMultiplier": tier_multiplier, "icons": icon_data}|tojson }}</script>
+<script id="loop-data" type="application/json">{{ {"item": item, "rows": rows, "tiers": tiers, "tierMultiplier": tier_multiplier, "moduleTier": options.modules, "model": model, "icons": icon_data}|tojson }}</script>
 {% endblock %}
-{% block scripts %}<script src="/static/planner.js"></script>{% endblock %}
+{% block scripts %}<script src="{{ static_url('planner.js') }}"></script>{% endblock %}

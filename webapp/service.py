@@ -6,7 +6,6 @@ cache survives restarts).
 The disk cache key includes a hash of quality_tool.py and the size/mtime of the data
 dumps, so changing the math or refreshing the dumps invalidates old entries by itself.
 """
-import difflib
 import hashlib
 import json
 import os
@@ -20,10 +19,18 @@ TIERS = ["normal", "uncommon", "rare", "epic", "legendary"]
 TIER_MULTIPLIER = {"normal": 1.0, "uncommon": 1.3, "rare": 1.6, "epic": 1.9, "legendary": 2.5}
 QUALITY_MODULE_3 = 0.025   # quality chance per normal quality-module-3
 PROD_MODULE_3 = 0.10       # productivity per normal productivity-module-3
+SPEED_MODULE_3 = 0.50      # speed bonus per normal speed-module-3 (in beacons)
 
 DEFAULT_MODULE_TIER = "legendary"
-DEFAULT_RESEARCH = 300.0
-MAX_RESEARCH = 10000.0
+# Productivity research settings. Only two cases matter: none (a new player) and "late
+# game", where research takes every capped recipe to the +300% cap even with 0
+# productivity modules. 300% gets every recipe there (the exact need varies by machine,
+# e.g. plastic in a cryogenic plant only needs +100%). Scrap recycling is uncapped, but it
+# feeds only scrap loops and scales them all equally, so it doesn't change the ranking.
+RESEARCH_LEVELS = {"late": dict(percent=300.0, label="Uses late game research boosts"),
+                   "none": dict(percent=0.0, label="No productivity research")}
+DEFAULT_RESEARCH = "late"
+DEFAULT_OPTIONS = dict(modules=DEFAULT_MODULE_TIER, research=DEFAULT_RESEARCH)
 
 
 def display_name(name):
@@ -37,17 +44,34 @@ def normalize_item(text):
 
 
 def parse_options(query):
-    """Query-string dict (single values) -> the web UI's option dict, with defaults for
-    anything missing or invalid."""
+    """Dict with "modules" and "research" (e.g. from a URL) -> the web UI's option dict,
+    with defaults for anything missing or invalid."""
     tier = query.get("modules", DEFAULT_MODULE_TIER)
     if tier not in TIER_MULTIPLIER:
         tier = DEFAULT_MODULE_TIER
-    try:
-        research = float(query.get("research", DEFAULT_RESEARCH))
-    except ValueError:
+    research = query.get("research", DEFAULT_RESEARCH)
+    if research not in RESEARCH_LEVELS:
         research = DEFAULT_RESEARCH
-    research = min(max(research, 0.0), MAX_RESEARCH)
     return dict(modules=tier, research=research)
+
+
+def all_options():
+    """Every option combination the UI offers, default first."""
+    combos = [dict(modules=t, research=r) for t in reversed(TIERS) for r in RESEARCH_LEVELS]
+    return sorted(combos, key=lambda o: o != DEFAULT_OPTIONS)
+
+
+def options_slug(options):
+    """URL path segment for non-default options ('epic-none'), '' for the defaults."""
+    return "" if options == DEFAULT_OPTIONS else f"{options['modules']}-{options['research']}"
+
+
+def parse_options_slug(slug):
+    """options_slug() back to options, or None when it isn't one."""
+    modules, _, research = slug.partition("-")
+    if modules in TIER_MULTIPLIER and research in RESEARCH_LEVELS:
+        return dict(modules=modules, research=research)
+    return None
 
 
 def to_tool_args(options):
@@ -56,7 +80,8 @@ def to_tool_args(options):
     mult = TIER_MULTIPLIER[options["modules"]]
     args["quality_effect"] = QUALITY_MODULE_3 * mult
     args["prod_effect"] = PROD_MODULE_3 * mult
-    args["research"] = args["scrap_research"] = options["research"]
+    args["speed_effect"] = SPEED_MODULE_3 * mult
+    args["research"] = args["scrap_research"] = RESEARCH_LEVELS[options["research"]]["percent"]
     return SimpleNamespace(**args)
 
 
@@ -94,7 +119,8 @@ class AnalysisService:
                 recycler = next(m for m in machines if m["name"] == "recycler")
                 self._loaded = SimpleNamespace(recipes=recipes, machines=machines, recycler=recycler,
                                                surfaces=qt.build_surface_index(raw),
-                                               items=self._loopable_items(recipes), belts=self._belts(raw))
+                                               items=self._loopable_items(recipes), belts=self._belts(raw),
+                                               beacons=self._beacons(raw))
             return self._loaded
 
     @staticmethod
@@ -113,6 +139,11 @@ class AnalysisService:
             items.update(i for i in ingredients & returned if i != r["name"])
             if ingredients & returned or r["name"] in returned:
                 items.add(r["name"])
+        # no recipe of its own, but recycling it returns itself: a recyclers-only loop
+        for name, r in by_name.items():
+            item = name.removesuffix("-recycling")
+            if item != name and item not in by_name and item in {x["name"] for x in r.get("results", [])}:
+                items.add(item)
         return sorted(items)
 
     @staticmethod
@@ -128,14 +159,37 @@ class AnalysisService:
                 belts.append(dict(name=name, stack=stack, rate=speed * stack))
         return sorted(belts, key=lambda b: -b["rate"])
 
+    @staticmethod
+    def _beacons(raw):
+        """Per quality tier, what one beacon transmits (distribution_effectivity, +bonus per
+        quality level) and draws (energy_usage * the quality's beacon_power_usage_multiplier)."""
+        b = raw["beacon"]["beacon"]
+        tiers = {}
+        for t in TIERS:
+            q = raw["quality"][t]
+            tiers[t] = dict(effectivity=b["distribution_effectivity"]
+                            + b.get("distribution_effectivity_bonus_per_quality_level", 0) * q["level"],
+                            power_w=qt.parse_energy(b["energy_usage"]) * q.get("beacon_power_usage_multiplier", 1))
+        return dict(slots=b["module_slots"], tiers=tiers)
+
     def items(self):
         return self._data().items
+
+    def beacons(self):
+        return self._data().beacons
 
     def belts(self):
         return self._data().belts
 
-    def suggestions(self, item, n=6):
-        return difflib.get_close_matches(item, self.items(), n=n, cutoff=0.5)
+    def site_items(self):
+        """The items the site has a page for: those with at least one loop at the default
+        settings (items() is a cheaper superset, from the recipe shapes alone)."""
+        with self._load_lock:
+            cached = getattr(self, "_site_items", None)
+        if cached is None:
+            cached = [i for i in self.items() if self.analysis(i, DEFAULT_OPTIONS)["rows"]]
+            self._site_items = cached
+        return cached
 
     def _key_lock(self, key):
         with self._key_locks_lock:

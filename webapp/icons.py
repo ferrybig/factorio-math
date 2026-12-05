@@ -3,7 +3,8 @@ Builds a sprite sheet of game icons from a local Factorio install, the same way 
 McDonald's calculator does: the data dump only names each icon's file
 ("__space-age__/graphics/icons/foundry.png"), so the PNGs are read from the game's data
 folder, layered (icons/tint/scale/shift), shrunk to one cell and packed into one image.
-The result lands in webapp/static/icons/ and is gitignored -- it's Wube's art, not ours.
+The result lands in webapp/static/icons/ and is committed, so the site build (CI) needs no
+game install. It's Wube's art, used under their terms for fan tools; they keep the copyright.
 
     python3 -m webapp.icons [--game-dir PATH]     (re)build the sheet
 
@@ -11,6 +12,7 @@ The web server builds it on startup when it's missing and a game install can be 
 Needs Pillow.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -178,7 +180,8 @@ def load():
             index = json.load(f)
     except (OSError, ValueError):
         return None
-    index["url"] = f"/static/icons/sprites.png?v={int(os.path.getmtime(SHEET))}"
+    with open(SHEET, "rb") as f:   # content hash, not mtime: a CI checkout has fresh mtimes
+        index["url"] = f"/static/icons/sprites.png?v={hashlib.sha256(f.read()).hexdigest()[:10]}"
     return index
 
 

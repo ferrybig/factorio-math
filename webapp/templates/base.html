@@ -7,8 +7,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Titillium+Web:wght@400;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/style.css">
-  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="{{ static_url('style.css') }}">
+  <link rel="icon" href="{{ static_url('favicon.svg') }}" type="image/svg+xml">
 </head>
 <body{% if icon_sheet %} style="--icon-sheet: url('{{ icon_sheet.url }}')"{% endif %}>
   <header class="topbar">
@@ -27,12 +27,12 @@
 
   <footer class="footer">
     Fan-made calculator, not affiliated with or endorsed by Wube Software.
-    Factorio is a trademark of Wube Software. Numbers come from a dump of your own game data.
+    Factorio is a trademark of Wube Software; game icons © Wube Software, used under their terms
+    for fan content. Numbers come from a Factorio 2.1 data dump.
   </footer>
 
-  <datalist id="item-list">
-    {% for name in items %}<option value="{{ name }}">{{ name|display }}</option>{% endfor %}
-  </datalist>
+  <datalist id="item-list"></datalist>
+  <script src="{{ static_url('search.js') }}"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

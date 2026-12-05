@@ -175,6 +175,7 @@ main.wide { max-width: 1240px; display: grid; gap: 24px; align-content: start; }
 .dropdown { background: linear-gradient(#c8c8c8, #a9a9a9); font-weight: 600; padding: 4px 8px; cursor: pointer; }
 .textfield:focus, .dropdown:focus { outline: none; box-shadow: 0 0 0 2px var(--orange), inset 0 2px 3px rgba(0, 0, 0, .35); }
 .textfield-small { padding: 3px 8px; width: 7.5em; }
+.textfield-tiny { padding: 3px 8px; width: 4em; }
 
 /* ---------- search dialog ---------- */
 .dialog { width: min(520px, 100%); }
@@ -267,6 +268,9 @@ main.wide { max-width: 1240px; display: grid; gap: 24px; align-content: start; }
   background-image: var(--icon-sheet);
   background-repeat: no-repeat;
 }
+/* quality badge in the bottom-left corner, like the game draws it */
+.icon.has-quality { position: relative; }
+.icon > .icon.icon-quality { position: absolute; left: 0; bottom: 0; margin: 0; }
 .title-item { display: inline-flex; align-items: center; gap: 8px; }
 .rank-meta .icon { margin-right: 3px; vertical-align: -3px; }
 .chip { display: inline-flex; align-items: center; gap: 4px; }
@@ -338,3 +342,5 @@ main.wide { max-width: 1240px; display: grid; gap: 24px; align-content: start; }
   .title-search { flex-basis: 100%; }
   .title-search .textfield { width: 100%; }
 }
+.card-value small { font-size: 13px; font-weight: 600; color: var(--muted); }
+.card-sub .icon { vertical-align: -4px; }

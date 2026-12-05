@@ -46,6 +46,7 @@ Needs recipes_list.json and data-raw-dump.json in the same folder (live dumps
 from your own game, not wiki numbers).
 """
 import json
+import math
 import sys
 import os
 import argparse
@@ -195,17 +196,20 @@ def solve(crafts_normal, out_per_craft, ret_per_item, q_craft, q_rec, top=TOP, i
     return ext_in, legendary
 
 
-def solve_self_decay(p, q_craft, q_rec, top=TOP, iters=5000, n_out=1, detail=False):
+def solve_self_decay(p, q_craft, q_rec, top=TOP, iters=5000, n_out=1, detail=False, craft=True):
     """Degenerate 'self' loop where recycling the item returns the SAME item type
     (not its ingredients) -- one craft quality roll, then repeated recycle-only
     passes (no re-crafting possible). Returns (external_input=1, legendary_output) per
     normal craft/s; n_out is the recipe's batch size.
+    craft=False: no craft step at all -- 1 normal item/s goes straight into the recyclers
+    (items with no recipe of their own, like uranium-235); p, q_craft and n_out are ignored.
     detail=True also returns (c, S, R, I) like solve(), except that I is ITEMS (not
-    ingredient sets) the recyclers hand back, which go straight back into a recycler."""
+    ingredient sets) the recyclers hand back, which go straight back into a recycler
+    (with craft=False, c is all zero and S is the normal items fed in)."""
     Pl, Rc = transition(q_craft, top), transition(q_rec, top)
     x0 = np.zeros(top)
     x0[0] = 1.0
-    S = n_out * (1.0 + p) * (x0 @ Pl)
+    S = n_out * (1.0 + p) * (x0 @ Pl) if craft else x0.copy()
     legendary = S[top - 1]
     f = S.copy()
     f[top - 1] = 0.0
@@ -221,7 +225,7 @@ def solve_self_decay(p, q_craft, q_rec, top=TOP, iters=5000, n_out=1, detail=Fal
         f = new.copy()
         f[top - 1] = 0.0
     if detail:
-        return 1.0, legendary, x0, S, R, I
+        return 1.0, legendary, (x0 if craft else np.zeros(top)), S, R, I
     return 1.0, legendary
 
 
@@ -279,9 +283,11 @@ def build_machine_index(raw):
             energy = parse_energy(e.get("energy_usage") or e.get("max_energy_usage"))
             electric = (e.get("energy_source") or {}).get("type") == "electric"
             speed = e.get("crafting_speed") or 1.0
+            (x0, y0), (x1, y1) = e.get("collision_box") or [[-1.2, -1.2], [1.2, 1.2]]
+            size = math.ceil(max(x1 - x0, y1 - y0))   # tiles; collision boxes sit just inside them
             machines.append(dict(name=name, slots=slots, categories=set(cats),
                                   base_prod=base_prod, allows_prod_modules=allows_prod, energy=energy,
-                                  electric=electric, speed=speed))
+                                  electric=electric, speed=speed, size=size))
     return machines
 
 
@@ -473,11 +479,11 @@ def find_ingredient_candidates(item, recipes, surfaces=None):
 def find_self_candidate(item, recipes, surfaces=None):
     by_name = {r["name"]: r for r in recipes}
     r = by_name.get(item)
-    if r is None:
-        return None
     rec = by_name.get(item + "-recycling")
     if rec is None:
         return None
+    if r is None:
+        return find_recycle_only_candidate(item, rec, surfaces)
     ing_items = r.get("ingredients", [])
     ing_names = {i["name"] for i in ing_items if i.get("type") == "item"}
     res_names = {x["name"] for x in rec.get("results", [])}
@@ -494,6 +500,22 @@ def find_self_candidate(item, recipes, surfaces=None):
                 craft_time=craft_time, recycle_time=recycle_time, ingredients=ing_items)
 
 
+def find_recycle_only_candidate(item, rec, surfaces=None):
+    """Item with no recipe of its own name (uranium-235 comes from uranium-processing and
+    kovarex) whose recycling returns the item itself: the only self loop is recyclers alone --
+    normal items in, everything below legendary recycled again. None if recycling it gives
+    something else."""
+    if item not in {x["name"] for x in rec.get("results", [])}:
+        return None
+    ing_items = [dict(type="item", name=item, amount=1)]
+    host_options, imports = guess_hosts_and_imports(ing_items, allowed_surfaces(rec, surfaces))
+    return dict(mode="self", name=item, category=None, n_out=1, allow_prod=False,
+                host_options=host_options, imports=imports,
+                returns_ingredients=False, returns_self=True, recycle_only=True,
+                craft_time=rec.get("energy_required") or 0.5,
+                recycle_time=rec.get("energy_required") or 0.5, ingredients=ing_items)
+
+
 def find_base_recipe(item, recipes):
     for r in recipes:
         if r["name"] == item:
@@ -501,14 +523,32 @@ def find_base_recipe(item, recipes):
     return None
 
 
-# Beacon assumption (per user): for the SIZE estimate, always assume 8 beacons touch a
-# machine when beacons are used at all -- not a swept optimum, just the fixed planning
-# number. Only applied to machines with 0 quality modules (an all-productivity craft
-# stage), since speed modules in beacons would cut into any quality chance otherwise.
-BEACON_COUNT_ASSUMED = 8
-BEACON_DIST_EFFECTIVITY = 2.5   # legendary beacon
-BEACON_MODULE_SUM = 2 * 1.25    # 2 legendary speed-module-3, +125% each
-BEACON_SPEED_BONUS = BEACON_DIST_EFFECTIVITY * (BEACON_COUNT_ASSUMED ** 0.5) * BEACON_MODULE_SUM
+# Beacon assumptions (per user). How many beacons reach a crafter is a layout puzzle, so the
+# tool doesn't count beacons: it assumes a number IN RANGE of every crafter, which the
+# planner lets you change -- 8 around a 3x3 or 4x4 building, 10 around a 5x5, and 3 on
+# Aquilo, where heating makes dense beacon packing impractical. Only applied to machines
+# with 0 quality modules (an all-productivity craft stage), since speed modules in beacons
+# would cut into any quality chance otherwise.
+BEACONS_IN_RANGE = 8
+BEACONS_IN_RANGE_5X5 = 10
+BEACONS_IN_RANGE_AQUILO = 3
+BEACON_SLOTS = 2
+# The ranking assumes legendary beacons: distribution_effectivity 1.5 + 0.2 per quality
+# level (legendary is level 5), and 480kW * beacon_power_usage_multiplier (1/6).
+BEACON_DIST_EFFECTIVITY = 2.5
+BEACON_POWER_W = 480e3 / 6
+
+
+def default_beacons(machine, host):
+    """Beacons assumed in range of each crafter, see BEACONS_IN_RANGE."""
+    if host == "Aquilo":
+        return BEACONS_IN_RANGE_AQUILO
+    return BEACONS_IN_RANGE_5X5 if machine["size"] >= 5 else BEACONS_IN_RANGE
+
+
+def beacon_eligible(n_qual, n_prod):
+    return n_qual == 0 and n_prod > 0
+
 
 # Size estimate (per user, deliberately NOT a real layout solver -- "if we want to do
 # better than an estimation, we need to actually build and test the factory"):
@@ -529,7 +569,7 @@ def beacon_v_addition(h, beacons):
         return 1.0
     if beacons <= 4:
         return 1.0 + 0.75
-    return 1.0 + 1.5   # beacons <= 8 (this tool never assumes more)
+    return 1.0 + 1.5   # a full ring, 8 around a 3x3 or 10 around a 5x5
 
 
 def estimate_size(machine_name, count, beacons):
@@ -542,17 +582,6 @@ def recycler_size(count):
     return count * RECYCLER_V * RECYCLER_H
 
 
-# Aquilo's own mechanics (heating etc.) make tight beacon packing impractical there,
-# independent of the general 8-beacon planning number used everywhere else.
-AQUILO_BEACON_CAP = {"cryogenic-plant": 6, "electromagnetic-plant": 2}
-
-
-def beacon_speed_bonus(n):
-    if n <= 0:
-        return 0.0
-    return BEACON_DIST_EFFECTIVITY * (n ** 0.5) * BEACON_MODULE_SUM
-
-
 # Power estimate. Module consumption effects don't scale with module quality (from
 # data-raw-dump: productivity-module-3 +80%, speed-module-3 +70%, quality-module-3 none),
 # and a machine's total consumption can't drop below 20% of its base usage.
@@ -560,39 +589,44 @@ PROD_MODULE_CONSUMPTION = 0.8
 SPEED_MODULE_CONSUMPTION = 0.7
 MIN_CONSUMPTION = 0.2
 MIN_SPEED = 0.2   # same -80% floor applies to the speed bonus (e.g. 8 productivity modules)
-# Beacons also transmit their speed modules' consumption penalty, with the same
-# distribution_effectivity * sqrt(n) scaling as the speed bonus.
-BEACON_CONSUMPTION_SUM = 2 * SPEED_MODULE_CONSUMPTION
-BEACON_POWER_W = 480e3 / 6   # beacon 480kW * legendary beacon_power_usage_multiplier (1/6)
 # Burner crafters (the biochamber, 500kW of nutrients) are counted as power too. Nutrients
 # spoil in the inserters/belts, so ~20% extra -- the user's estimate, which roughly offsets
 # the electric machines' idle drain that isn't counted either.
 BURNER_SPOILAGE_FACTOR = 1.2
-# Beacons are shared between neighbouring machines: beacon_tool.py's row layouts that reach
-# 8-beacon coverage come out at 2.7-3.3 beacons per machine, so 3 is the planning number.
-BEACONS_PER_MACHINE = 3.0
+# Beacons are shared between neighbouring crafters, so their real count depends on the
+# layout (one crafter needs 8, a 2x4 block of crafters 21). Power only needs a rough number:
+# ~2 beacons per crafter (never more than reach each one).
+BEACONS_PER_CRAFTER_FOR_POWER = 2
+
+
+def beacon_reach(beacons):
+    """Module-equivalents n beacons transmit to one machine: each beacon's modules count
+    distribution_effectivity / sqrt(n) times, so n of them add up to effectivity * sqrt(n)."""
+    return BEACON_DIST_EFFECTIVITY * beacons ** 0.5 * BEACON_SLOTS if beacons > 0 else 0.0
 
 
 def modules_for_target_rate(c_arr, S_arr, R_arr, w_in, machine, craft_time,
                              n_qual, n_prod, recycler, recycle_time,
-                             legendary_real_rate, target_rate=60.0, max_beacons=BEACON_COUNT_ASSUMED):
+                             legendary_real_rate, target_rate=60.0, beacons=BEACONS_IN_RANGE,
+                             speed_effect=1.25):
     """Machine/module counts, power and a rough size estimate, scaled to a TARGET LEGENDARY
-    OUTPUT RATE (items/s), not raw slot counts per machine. Module speed maluses only
-    (-5%/quality, -15%/productivity, floored at the game's -80% minimum, like
-    MIN_CONSUMPTION) for the base speed -- no legendary-building speed
-    bonus, since that multiplies every candidate equally and cancels out of the RELATIVE
-    ranking; beacons (only for n_qual==0, see BEACON_* above) DO get applied, since
-    that's the one case this tool models deliberately. max_beacons lets a host (e.g.
-    Aquilo) cap how many beacons are assumed to reach one machine.
+    OUTPUT RATE (items/s), not raw slot counts per machine. Speed effects add up (modules:
+    -5%/quality, -15%/productivity; beacons: see beacon_reach) and are floored at the game's
+    -80% minimum, like MIN_CONSUMPTION -- no legendary-building speed bonus, since that
+    multiplies every candidate equally and cancels out of the RELATIVE ranking. `beacons`
+    (in range of each crafter, see default_beacons) only applies to an all-productivity
+    craft stage; speed_effect is one speed module's bonus at the chosen module quality.
     Returns a dict; craft_machines/recycle_machines are per-tier lists (exact, fractional).
+    It also carries the per-machine inputs the web planner needs to redo the crafter, power
+    and area numbers for another beacon count or beacon quality (planner.js mirrors this).
     power_w counts a burner crafter's fuel as power, see BURNER_SPOILAGE_FACTOR."""
     if legendary_real_rate <= 0:
         return None
     scale = target_rate / legendary_real_rate
-    craft_speed = machine["speed"] * max(MIN_SPEED, 1 - n_qual * 0.05 - n_prod * 0.15)
-    beacons = min(BEACON_COUNT_ASSUMED, max_beacons) if (n_qual == 0 and n_prod > 0) else 0
-    if beacons:
-        craft_speed *= (1 + beacon_speed_bonus(beacons))
+    eligible = beacon_eligible(n_qual, n_prod)
+    beacons = beacons if eligible else 0
+    module_speed = -n_qual * 0.05 - n_prod * 0.15
+    craft_speed = machine["speed"] * max(MIN_SPEED, 1 + module_speed + beacon_reach(beacons) * speed_effect)
     max_crafts_per_sec = craft_speed / craft_time
     craft_by_tier = c_arr * scale / max_crafts_per_sec
     craft_machines = craft_by_tier.sum()
@@ -602,19 +636,23 @@ def modules_for_target_rate(c_arr, S_arr, R_arr, w_in, machine, craft_time,
     recycle_machines = recycle_by_tier.sum()
     quality_modules = craft_machines * n_qual + recycle_machines * recycler["slots"]
     prod_modules = craft_machines * n_prod
-    beacon_count = craft_machines * BEACONS_PER_MACHINE if beacons else 0.0
+    beacon_count = craft_machines * min(BEACONS_PER_CRAFTER_FOR_POWER, beacons)
     size = estimate_size(machine["name"], craft_machines, beacons) + recycler_size(recycle_machines)
-    consumption = 1 + n_prod * PROD_MODULE_CONSUMPTION
-    if beacons:
-        consumption += BEACON_DIST_EFFECTIVITY * (beacons ** 0.5) * BEACON_CONSUMPTION_SUM
-    crafter_w = machine["energy"] * max(MIN_CONSUMPTION, consumption)
-    if not machine["electric"]:
-        crafter_w *= BURNER_SPOILAGE_FACTOR
+    module_consumption = n_prod * PROD_MODULE_CONSUMPTION
+    consumption = 1 + module_consumption + beacon_reach(beacons) * SPEED_MODULE_CONSUMPTION
+    crafter_base_w = machine["energy"] * (1 if machine["electric"] else BURNER_SPOILAGE_FACTOR)
+    crafter_w = crafter_base_w * max(MIN_CONSUMPTION, consumption)
     power_w = craft_machines * crafter_w + recycle_machines * recycler["energy"] + beacon_count * BEACON_POWER_W
+    h, v = SIZE_CATEGORIES.get(machine["name"], (3, 3 + 3))
     return dict(modules_needed=quality_modules + prod_modules, quality_modules=quality_modules,
-                prod_modules=prod_modules, beacons=beacon_count, beacons_per_machine=beacons,
+                prod_modules=prod_modules, beacons_in_range=beacons, beacon_eligible=eligible,
                 size=size, power_w=power_w, craft_speed=craft_speed, recycle_speed=recycle_speed,
-                craft_machines=craft_by_tier.tolist(), recycle_machines=recycle_by_tier.tolist())
+                craft_machines=craft_by_tier.tolist(), recycle_machines=recycle_by_tier.tolist(),
+                # crafters per tier at 100% speed, before any module or beacon effect
+                craft_machines_base=(c_arr * scale * craft_time / machine["speed"]).tolist(),
+                module_speed=module_speed, module_consumption=module_consumption,
+                crafter_base_w=crafter_base_w, recycler_w=recycler["energy"],
+                craft_h=h, craft_v=v, recycler_tiles=RECYCLER_H * RECYCLER_V)
 
 
 def loop_flows(c, item, ext_in, c_arr, S_arr, R_arr, I_arr, legendary_real_rate,
@@ -646,20 +684,25 @@ def loop_flows(c, item, ext_in, c_arr, S_arr, R_arr, I_arr, legendary_real_rate,
     else:
         outputs.append(dict(name=item, rate=1.0, target=True))
     kind = "extract" if c["mode"] == "ingredient" else ("decay" if c.get("returns_self") else "self")
-    return dict(kind=kind, crafts=(c_arr * scale).tolist(), items=(S_arr * scale).tolist(),
+    return dict(kind=kind, recycle_only=c.get("recycle_only", False), crafts=(c_arr * scale).tolist(), items=(S_arr * scale).tolist(),
                 recycled=(R_arr * scale).tolist(), returned=(I_arr * scale).tolist(),
                 craft_edges=craft_edges.tolist(), recycle_edges=recycle_edges.tolist(),
                 inputs=inputs, outputs=outputs)
 
 
 def evaluate_candidate(c, item, machines, recycler, q_rec, args):
-    machine = pick_machine(c["category"], machines)
+    recycle_only = c.get("recycle_only", False)
+    # a recycle-only loop has no crafter; the recycler stands in so the machine maths is
+    # just zero crafters (see modules_for_target_rate)
+    machine = recycler if recycle_only else pick_machine(c["category"], machines)
     if machine is None:
         return None
     research_extra, uncapped = research_bonus(c["name"], args)
 
+    splits = [(0, 0, 0.0, 0.0)] if recycle_only else best_split(
+        machine, c["allow_prod"], args.quality_effect, args.prod_effect)
     best = None
-    for n_qual, n_prod, p_raw, q_craft in best_split(machine, c["allow_prod"], args.quality_effect, args.prod_effect):
+    for n_qual, n_prod, p_raw, q_craft in splits:
         p_total = apply_cap(p_raw, research_extra, uncapped) if research_extra else p_raw
         n_out = c["n_out"]
         w_in = c.get("w_in", 1.0)
@@ -673,7 +716,8 @@ def evaluate_candidate(c, item, machines, recycler, q_rec, args):
         elif c["returns_self"]:
             ret_per_item = 0.25   # items back per item recycled
             ext_in, leg, c_arr, S_arr, R_arr, I_arr = solve_self_decay(p_total, q_craft, q_rec,
-                                                                        n_out=n_out, detail=True)
+                                                                        n_out=n_out, detail=True,
+                                                                        craft=not recycle_only)
             legendary_real_rate = leg
         else:
             ret_per_item = 0.25 / n_out
@@ -701,12 +745,12 @@ def evaluate_candidate(c, item, machines, recycler, q_rec, args):
         if host in imports:
             imports.discard(host)  # local, not an import, if that's where you're building
 
-        max_beacons = AQUILO_BEACON_CAP.get(mach, BEACON_COUNT_ASSUMED) if host == "Aquilo" else BEACON_COUNT_ASSUMED
         # measured per 1 legendary item/s: everything is linear, so callers just scale it
         per_unit = modules_for_target_rate(
             c_arr, S_arr, R_arr, w_in, machine, c["craft_time"],
             nq, npth, recycler, c["recycle_time"],
-            legendary_real_rate, target_rate=1.0, max_beacons=max_beacons)
+            legendary_real_rate, target_rate=1.0, beacons=default_beacons(machine, host),
+            speed_effect=args.speed_effect)
         if per_unit is None:
             continue
         per_unit.update(flows)
@@ -741,8 +785,9 @@ Composite score (lower is better), weights are placeholders for you to tune:
 
 ratio/modules_needed/size/power are computed per candidate+host at a 60-items/s target rate
 (see modules_for_target_rate / estimate_size). size is a planning estimate, not a real
-layout solver -- it assumes a fixed 8-beacon-touches-a-machine planning number for any
-all-productivity (0 quality module) craft stage, and a fixed footprint+infrastructure
+layout solver -- it assumes a fixed number of legendary beacons in range of every crafter
+in an all-productivity (0 quality module) craft stage (8, 10 around 5x5 buildings, 3 on
+Aquilo), and a fixed footprint+infrastructure
 tile allowance per machine type ("if we want to do better than an estimation, we need to
 actually build and test the factory -- too many factors"). power is electric only, from
 the machines' base usage plus module/beacon consumption effects (see PROD_MODULE_CONSUMPTION
@@ -753,7 +798,7 @@ you vote on proposed solutions and fitting the weights to match.
 
 # Shared by the CLI flags and the web UI, so both rank things the same way by default.
 DEFAULT_OPTIONS = dict(
-    quality_effect=0.0625, prod_effect=0.25, research=300.0, scrap_research=300.0,
+    quality_effect=0.0625, prod_effect=0.25, speed_effect=1.25, research=300.0, scrap_research=300.0,
     w_ratio=1.0, w_modules=0.0005, w_complexity=0.1, complexity_exponent=2.0,
     w_power=0.0, w_space=0.0002,
 )
