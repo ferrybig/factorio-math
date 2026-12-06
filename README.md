@@ -163,6 +163,14 @@ For every candidate it also reports:
   the row. Without it only the loop itself (crafters, recyclers, beacons) is counted, so an
   extraction loop looks cheaper than it is: it still has to make the normal target item.
   Each row's `supply` field lists the machines per stage.
+- **Network LP** (`network.py`, not in the site yet) — instead of one fixed loop shape it takes
+  any set of recipes (`python3 network.py iron-plate pipe casting-pipe-to-ground`) and finds
+  the cheapest mix in raw items for 1 legendary item/s: every recipe in every module split at
+  every quality tier, recyclers for every item, normal-quality items bought at their raw cost.
+  `python3 test_network.py` checks that it reproduces the tool's loops exactly (iron chest,
+  concrete with and without the hazard detour...); it can only be cheaper, e.g. quantum
+  processor uses productivity-heavy crafters at the top tier and 1 quality + 4 productivity
+  below it (6% fewer resources than one split for every tier).
 - **mods@60/s** / **tiles@60/s** — real machine/module/space cost at a 60-items/s target
   output rate, accounting for actual craft times (so a slow recipe like artillery-shell
   correctly needs far more machines than a fast one like turbo-transport-belt, which a
