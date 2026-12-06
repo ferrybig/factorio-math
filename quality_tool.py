@@ -1070,12 +1070,16 @@ def analyze(item, recipes, machines, recycler, args, surfaces=None, raw_cost=Non
                 i["raw"] = i["rate"] * raw_cost(i["name"], i["type"] == "fluid")   # raw items this input stands for
             r["raw_input"] = sum(i["raw"] for i in r["per_unit"]["inputs"])
         if supply is not None:
-            r["supply"] = supply.scale([i for i in r["per_unit"]["inputs"] if i["type"] == "item"], r["host"])
+            r["supply"] = supply.scale(r["per_unit"]["inputs"], r["host"])
             # the row's size is multiplied by its own host penalty later; the inputs' host may differ
             r["supply"]["size"] *= r["supply"]["penalty"] / r["size_penalty"]
             if include_supply:
                 r["size"] += r["supply"]["size"] * SCORE_RATE
                 r["power_w"] += r["supply"]["power_w"] * SCORE_RATE
+                # with the chain counted, resources are what it really mines or imports, productivity
+                # and the surface's recipes included, not the plain recipe expansion
+                r["raw_input_plain"] = r["raw_input"]
+                r["raw_input"] = r["supply"]["mined"]
 
     def rank(results):
         best_ratio = min(r["raw_input"] for r in results if r["raw_input"] > 0) if any(r["raw_input"] > 0 for r in results) else 1.0

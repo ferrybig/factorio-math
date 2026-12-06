@@ -195,7 +195,8 @@
     const nRecyclers = whole(sum(recyclers));
     const qualityModules = nCrafters * row.n_qual + nRecyclers * row.recycler_slots +
       (detour ? nDetour * pu.detour_n_qual : 0);
-    const [power, powerUnit] = fmtPower(model.power * k);
+    const supW = (row.supply ? row.supply.power_w : 0) * k;   // the input machines, when the page counts them
+    const [power, powerUnit] = fmtPower(model.power * k + supW);
     const kindName = { extract: "extraction loop", self: "self loop", decay: "recycle-only loop" }[pu.kind];
     const slots = data.model.beacons.slots;
 
@@ -225,10 +226,11 @@
     const [supPower, supPowerUnit] = sup ? fmtPower(sup.power_w * k) : ["", ""];
     if (sup) {
       cards += card("Input machines", fmt(sum(sup.stages.map((s) => whole(s.machines * k)))),
-        `${sup.stages.length} stages from mined resources · ${supPower} ${supPowerUnit}`);
+        `${sup.stages.length} stages from mined resources · ${supPower} ${supPowerUnit}` + supplyModules(sup, k));
     }
     cards += card("Power", `${power} ${powerUnit}`,
       (noCraft || row.machine_electric ? "at full load" : `incl. ${display(row.machine)} fuel (+20% for spoilage)`) +
+      (supW ? ` · incl. ${supPower} ${supPowerUnit} for the inputs` : "") +
       (model.n ? ` · beacons ≈ ${Math.min(data.model.beacons_for_power, model.n)} per crafter` : ""));
     cards += card("Area", `~${fmt((model.area + (sup ? sup.size : 0)) * row.size_penalty * k)}`,
       `tiles · ${row.host}${sup ? ` · incl. ~${fmt(sup.size * row.size_penalty * k)} for the inputs` : ""}`);
@@ -278,8 +280,8 @@
     const nRecyclers = whole(sum(recycles.map((s) => s.machines * k)));
     const qualityModules = sum(crafts.map((s) => whole(s.machines * k) * s.n_qual)) + nRecyclers * row.recycler_slots;
     const prodModules = sum(crafts.map((s) => whole(s.machines * k) * s.n_prod));
-    const [power, powerUnit] = fmtPower(pu.power_w * k);
     const sup = row.supply;
+    const [power, powerUnit] = fmtPower((pu.power_w + (sup ? sup.power_w : 0)) * k);
     const [supPower, supPowerUnit] = sup ? fmtPower(sup.power_w * k) : ["", ""];
 
     document.getElementById("plan-title").innerHTML =
@@ -290,9 +292,10 @@
     if (prodModules) cards += card("Productivity modules", fmt(prodModules), "set per machine line", iconHtml("productivity-module-3", 24, mq));
     if (sup) {
       cards += card("Input machines", fmt(sum(sup.stages.map((s) => whole(s.machines * k)))),
-        `${sup.stages.length} stages from mined resources · ${supPower} ${supPowerUnit}`);
+        `${sup.stages.length} stages from mined resources · ${supPower} ${supPowerUnit}` + supplyModules(sup, k));
     }
-    cards += card("Power", `${power} ${powerUnit}`, "at full load, incl. the beacons of all-productivity lines");
+    cards += card("Power", `${power} ${powerUnit}`, "at full load, incl. the beacons of all-productivity lines" +
+      (sup ? ` · incl. ${supPower} ${supPowerUnit} for the inputs` : ""));
     cards += card("Area", `~${fmt((pu.size + (sup ? sup.size : 0)) * row.size_penalty * k)}`,
       `tiles · ${row.host}${sup ? ` · incl. ~${fmt(sup.size * row.size_penalty * k)} for the inputs` : ""}`);
     document.getElementById("plan-summary").innerHTML = cards;
@@ -454,6 +457,12 @@
 
   // The machines that make the normal-quality inputs from mined resources (supply.py), one row
   // per recipe or ore, shared by every quality tier since these all run at normal quality.
+  // productivity modules in the input machines, for the card text
+  function supplyModules(sup, k) {
+    const n = sum(sup.stages.map((s) => whole(s.machines * k) * (s.n_prod || 0)));
+    return n ? ` · ${fmt(n)} productivity modules` : "";
+  }
+
   function renderSupply(row, k, bq) {
     const head = document.getElementById("plan-supply-head");
     const wrap = document.getElementById("plan-supply-wrap");
@@ -462,7 +471,7 @@
     if (!sup) return;
     head.innerHTML = `Making the inputs <span>normal quality${sup.host ? `, on ${display(sup.host)}` : ""}</span>`;
     const rows = sup.stages.map((s) => `<tr><th>${iconHtml(s.name, 20)} ${display(s.name)}${s.kind === "mining" ? " (mined)" : ""}</th>` +
-      `<td>${iconHtml(s.machine, 20, bq)} ${display(s.machine)}</td><td>${fmt(whole(s.machines * k))}</td>` +
+      `<td>${iconHtml(s.machine, 20, bq)} ${display(s.machine)}${s.n_prod ? ` <span class="exact">${s.n_prod}P</span>` : ""}</td><td>${fmt(whole(s.machines * k))}</td>` +
       `<td><span class="exact">${fmt(s.machines * k)}</span></td><td>${fmt(s.tiles * k)}</td></tr>`);
     const imports = Object.entries(sup.imports).map(([n, r]) => `${display(n)} ${fmt(r * k)}/s`);
     document.getElementById("plan-supply").innerHTML =

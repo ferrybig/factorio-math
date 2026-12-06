@@ -159,8 +159,9 @@ For every candidate it also reports:
   row.
 - **`--intermediates`** — also counts the machines that make those normal-quality inputs
   from mined resources (`supply.py`: furnaces, miners, foundries... each at base speed, no
-  modules, no beacons, the same recipe pick as `raw/leg`), adding their tiles and power to
-  the row. Without it only the loop itself (crafters, recyclers, beacons) is counted, so an
+  at the best productivity setup of their recipe: every slot on productivity modules where the
+  recipe takes them, plus the research bonus, under the +300% cap; no beacons), adding their tiles
+  and power to the row, and replacing `raw/leg` with what the chain really mines or brings in. Without it only the loop itself (crafters, recyclers, beacons) is counted, so an
   extraction loop looks cheaper than it is: it still has to make the normal target item.
   Each row's `supply` field lists the machines per stage. The chain follows the row's surface:
   recipes the surface forbids are out, only what its planet mines or pumps (resources, tile

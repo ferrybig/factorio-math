@@ -12,6 +12,8 @@ estimate of how much factory an input needs, not a tuned build. Mined items come
 byproducts are ignored, like in make_raw_cost; a machine's own base productivity (foundry
 +50%) is counted. Everything is linear, so plan(name) is per 1 item/s and callers scale it.
 """
+from types import SimpleNamespace
+
 import quality_tool as qt
 
 
@@ -30,6 +32,9 @@ PLANETS = ("Nauvis", "Vulcanus", "Gleba", "Fulgora", "Aquilo")
 # fluids with a barrel recipe (see quality_tool.HOST_FLUID_SIGNATURES): the only ones that can be shipped
 BARRELABLE = {"water", "sulfuric-acid", "crude-oil", "heavy-oil", "light-oil", "petroleum-gas", "lubricant",
               "fluoroketone-cold", "fluoroketone-hot"}
+# fluids worth barrelling in: water for a planet without any. Oil products are made where they are
+# needed (Gleba has no oil, so no petroleum there: bioplastic), and no belt of barrels feeds a factory.
+IMPORTABLE_FLUIDS = {"water"}
 BARREL = 50.0             # fluid units in a barrel: how much counts as one imported item
 IMPORT_RAW = 10.0   # raw items one imported item counts as (a barrel of fluid too): shipping is dearer than mining it here
 
@@ -94,6 +99,20 @@ def net_recipe(r, name):
     return (made, ing) if made > 1e-9 else None
 
 
+def prod_setup(r, machine, args):
+    """The machine's best setup for recipe r with legendary-style modules from args: every slot on
+    productivity modules where the recipe takes them, the research bonus, all under the +300% cap
+    (quality_tool.apply_cap). Returns (modules, productivity, crafting speed, power factor)."""
+    n = machine["slots"] if (r.get("allow_productivity") and machine["allows_prod_modules"]) else 0
+    p = machine["base_prod"] + n * args.prod_effect
+    extra, uncapped = qt.research_bonus(r["name"], args)
+    if extra:
+        p = qt.apply_cap(p, extra, uncapped)
+    speed = machine["speed"] * max(qt.MIN_SPEED, 1 - 0.15 * n)
+    power = max(qt.MIN_CONSUMPTION, 1 + n * qt.PROD_MODULE_CONSUMPTION)
+    return n, p, speed, power
+
+
 def _mining_table(raw, resources):
     """item -> (mining time, resource category) for everything a drill can mine."""
     table = {}
@@ -109,7 +128,7 @@ def _drill_for(drills, cat):
     return min(cats, key=lambda d: d["energy"] / d["speed"])   # least power per mined item
 
 
-def make_host_sources(recipes, raw, resources, surfaces, machines=None):
+def make_host_sources(recipes, raw, resources, surfaces, machines=None, args=None):
     """Function source(host, name, is_fluid) -> ('avail', None) | ('recipe', recipe) | ('import', None):
     where `name` comes from on that surface. Items and fluids the surface mines or pumps are
     'avail'; anything else is made by the recipe with the best score, scored like the ranking
@@ -121,6 +140,7 @@ def make_host_sources(recipes, raw, resources, surfaces, machines=None):
     on another planet, is an import (barrels, trains, platforms), while items and fluids nothing in
     the game provides (steam, a seed) are free."""
     machines = machines or qt.build_machine_index(raw)
+    args = args or SimpleNamespace(**qt.DEFAULT_OPTIONS)
     avail = host_availability(raw, resources)
     anywhere = set().union(*avail.values())
     makers = qt.producer_recipes(list(recipes) + spoil_recipes(raw))
@@ -169,9 +189,10 @@ def make_host_sources(recipes, raw, resources, surfaces, machines=None):
         machine = qt.pick_machine(r["categories"], machines)
         if r.get("synthetic") or machine is None:
             return 0.0, 0.0
-        count = (1.0 / made) * (r.get("energy_required") or 0.5) / machine["speed"]   # made includes base productivity
+        _, _, speed, power = prod_setup(r, machine, args)
+        count = (1.0 / made) * (r.get("energy_required") or 0.5) / speed   # made includes productivity
         h, v = qt.SIZE_CATEGORIES.get(machine["name"], (3, 6))
-        return count * h * v, count * machine["energy"] * (1 if machine["electric"] else qt.BURNER_SPOILAGE_FACTOR)
+        return count * h * v, count * machine["energy"] * power * (1 if machine["electric"] else qt.BURNER_SPOILAGE_FACTOR)
 
     def mined_leaf(host, name):
         t, cat = mining[name]
@@ -195,7 +216,7 @@ def make_host_sources(recipes, raw, resources, surfaces, machines=None):
                     continue
                 made, ingredients = net
                 machine = None if r.get("synthetic") else qt.pick_machine(r["categories"], machines)
-                made *= 1 + (machine["base_prod"] if machine else 0.0)   # a foundry's built-in +50%
+                made *= 1 + (prod_setup(r, machine, args)[1] if machine else 0.0)   # modules, research, built-in
                 tiles, power = stage(r, made)
                 total = dict(kind="recipe", recipe=r, raw=0.0, tiles=tiles, power=power, imp=0.0)
                 feasible = True
@@ -213,11 +234,11 @@ def make_host_sources(recipes, raw, resources, surfaces, machines=None):
                     total["imp"] += f * sub["imp"] / (BARREL if fluid else 1.0)
                 if feasible:
                     cands.append(total)
-            can_import = name in BARRELABLE if is_fluid else True
+            can_import = name in IMPORTABLE_FLUIDS if is_fluid else True
             if name in anywhere and can_import:   # mined or pumped on another planet: bringing it in is an option too
                 cands.append(leaf("import", is_fluid, imp=1.0))
             if cands:
-                floor = min(c["raw"] for c in cands) + 1e-3
+                floor = max(min(c["raw"] for c in cands), 1.0)   # a sliver of a raw item is no reason for a bigger factory
                 res = min(cands, key=lambda c: (round(w_raw * c["raw"] / floor + w_tiles * c["tiles"] + w_power * c["power"], 9),
                                                 c["recipe"] is None or c["recipe"]["name"] != name))
             elif name in visiting:
@@ -244,7 +265,7 @@ def make_host_sources(recipes, raw, resources, surfaces, machines=None):
     return source
 
 
-def make_supply(recipes, raw, machines=None, raw_cost=None, surfaces=None):
+def make_supply(recipes, raw, machines=None, raw_cost=None, surfaces=None, args=None):
     """Function plan(name, is_fluid=False, host=None) -> dict for 1 item/s of `name` (normal quality):
       stages: list of dict(kind 'recipe'|'mining', name, machine, per_s crafts or items per s,
               machines count, power_w, tiles), biggest machine count first
@@ -255,6 +276,7 @@ def make_supply(recipes, raw, machines=None, raw_cost=None, surfaces=None):
     sums it over a loop's normal-quality inputs; for a host of "any planet" it picks the planet
     where the chain is smallest."""
     machines = machines or qt.build_machine_index(raw)
+    args = args or SimpleNamespace(**qt.DEFAULT_OPTIONS)
     resources = qt.build_resource_index(raw)
     raw_cost = raw_cost or qt.make_raw_cost(recipes, resources)
     drills = build_drill_index(raw)
@@ -263,7 +285,7 @@ def make_supply(recipes, raw, machines=None, raw_cost=None, surfaces=None):
         t = (e.get("minable") or {}).get("mining_time") or 1.0
         for item in resources[rname]["produces"]:
             mining_time.setdefault(item, (t, resources[rname]["category"], (e.get("minable") or {}).get("required_fluid")))
-    host_source = make_host_sources(recipes, raw, resources, surfaces, machines)
+    host_source = make_host_sources(recipes, raw, resources, surfaces, machines, args)
     host_mined = {h: set().union(*(r["produces"] for n, r in resources.items() if n in names))
                   for h, names in _planet_entities(raw).items()}
     memo = {}
@@ -306,12 +328,13 @@ def make_supply(recipes, raw, machines=None, raw_cost=None, surfaces=None):
         if machine is None:
             acc["imports"][name] = acc["imports"].get(name, 0.0) + rate
             return
-        crafts = rate / (made * (1 + machine["base_prod"]))
-        count = crafts * (r.get("energy_required") or 0.5) / machine["speed"]
+        n_prod, p, speed, power = prod_setup(r, machine, args)
+        crafts = rate / (made * (1 + p))
+        count = crafts * (r.get("energy_required") or 0.5) / speed
         h, v = qt.SIZE_CATEGORIES.get(machine["name"], (3, 6))
         _add(acc, dict(kind="recipe", name=r["name"], machine=machine["name"], per_s=crafts, machines=count,
-                       power_w=count * machine["energy"] * (1 if machine["electric"] else qt.BURNER_SPOILAGE_FACTOR),
-                       tiles=count * h * v))
+                       power_w=count * machine["energy"] * power * (1 if machine["electric"] else qt.BURNER_SPOILAGE_FACTOR),
+                       tiles=count * h * v, modules=count * n_prod, n_prod=n_prod, p=p))
         for i in ingredients:
             expand(i["name"], i["amount"] * crafts, i.get("type") == "fluid", acc, host)
 
@@ -321,8 +344,8 @@ def make_supply(recipes, raw, machines=None, raw_cost=None, surfaces=None):
         if cur is None:
             acc["stages"][key] = dict(st)
         else:
-            for f in ("per_s", "machines", "power_w", "tiles"):
-                cur[f] += st[f]
+            for f in ("per_s", "machines", "power_w", "tiles", "modules"):
+                cur[f] = cur.get(f, 0.0) + st.get(f, 0.0)
 
     def plan(name, is_fluid=False, host=None):
         key = (name, is_fluid, host)
@@ -332,7 +355,9 @@ def make_supply(recipes, raw, machines=None, raw_cost=None, surfaces=None):
         expand(name, 1.0, is_fluid, acc, host)
         stages = sorted(acc["stages"].values(), key=lambda s: -s["machines"])
         out = dict(stages=stages, imports=acc["imports"], machines=sum(s["machines"] for s in stages),
-                   size=sum(s["tiles"] for s in stages), power_w=sum(s["power_w"] for s in stages))
+                   size=sum(s["tiles"] for s in stages), power_w=sum(s["power_w"] for s in stages),
+                   modules=sum(s.get("modules", 0.0) for s in stages),
+                   mined=sum(s["per_s"] for s in stages if s["kind"] == "mining"))
         memo[key] = out
         return out
 
@@ -352,8 +377,10 @@ def scale_plans(plan, inputs, host=None):
         best = None
         for p in PLANETS:
             cand = _scale(plan, inputs, p)
-            # fewest imports first (a planet with everything in reach), Nauvis on a tie, then least area
-            key = (round(sum(cand["imports"].values()), 6), p != "Nauvis", cand["size"] * cand["penalty"])
+            # a planet that has (nearly) everything, Nauvis first; failing that the fewest imports
+            imp = sum(cand["imports"].values())
+            incomplete = imp * IMPORT_RAW > 0.25 * (cand["mined"] - imp) + 1e-9
+            key = (incomplete, imp if incomplete else 0.0, p != "Nauvis", cand["size"] * cand["penalty"])
             if best is None or key < best[0]:
                 best = (key, cand)
         return best[1]
@@ -366,12 +393,15 @@ def _scale(plan, inputs, host):
         p = plan(i["name"], i["type"] == "fluid", host)
         for s in p["stages"]:
             key = (s["kind"], s["name"])
-            cur = stages.setdefault(key, dict(s, per_s=0.0, machines=0.0, power_w=0.0, tiles=0.0))
-            for f in ("per_s", "machines", "power_w", "tiles"):
-                cur[f] += s[f] * i["rate"]
+            cur = stages.setdefault(key, dict(s, per_s=0.0, machines=0.0, power_w=0.0, tiles=0.0, modules=0.0))
+            for f in ("per_s", "machines", "power_w", "tiles", "modules"):
+                cur[f] += s.get(f, 0.0) * i["rate"]
         for k, v in p["imports"].items():
             imports[k] = imports.get(k, 0.0) + v * i["rate"]
     out = sorted(stages.values(), key=lambda s: -s["machines"])
     return dict(stages=out, imports=imports, machines=sum(s["machines"] for s in out), host=host,
                 penalty=qt.HOST_SIZE_PENALTY.get(host, 1.0),
-                size=sum(s["tiles"] for s in out), power_w=sum(s["power_w"] for s in out))
+                size=sum(s["tiles"] for s in out), power_w=sum(s["power_w"] for s in out),
+                modules=sum(s["modules"] for s in out),
+                # raw items actually mined, plus what is brought in (items only): productivity included
+                mined=sum(s["per_s"] for s in out if s["kind"] == "mining") + sum(imports.values()))
