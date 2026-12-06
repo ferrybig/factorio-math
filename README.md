@@ -35,6 +35,20 @@ the dumps are refreshed.
 - **`data-raw-dump.json`** — the full raw game data dump (machines, modules, beacons,
   resources, technologies, etc). Large (~27MB).
 
+## Refreshing the dumps
+
+Run the game binary of the install you play (Steam: `~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Factorio`)
+from its own folder, with Space Age enabled in `mod-list.json`:
+
+```
+./bin/x64/factorio --dump-data        # writes <write-data>/script-output/data-raw-dump.json (~/.factorio/ for Steam)
+cp ~/.factorio/script-output/data-raw-dump.json data-raw-dump.json
+python3 -c "import json; json.dump(list(json.load(open('data-raw-dump.json'))['recipe'].values()), open('recipes_list.json','w'), indent=2)"
+```
+
+It works while the game is running. `recipes_list.json` is just `data-raw-dump.json["recipe"]` as a
+list. The web cache invalidates itself when the dumps change.
+
 ## Web UI
 
 ```
