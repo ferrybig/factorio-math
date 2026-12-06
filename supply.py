@@ -113,6 +113,21 @@ def make_host_sources(recipes, raw, resources, surfaces):
             allowed[r["name"]] = None if surfaces is None else set(qt.allowed_surfaces(r, surfaces))
         return allowed[r["name"]] is None or host in allowed[r["name"]]
 
+    # by-products are there too: melting lava into iron or copper leaves stone, so Vulcanus has
+    # plenty of it (until something else eats it). A recipe counts when everything it takes is there.
+    all_recipes = [r for rs in makers.values() for r in rs]
+    for host in avail:
+        grew = True
+        while grew:
+            grew = False
+            for r in all_recipes:
+                if len(r["results"]) > 1 and ok(r, host) and all(i["name"] in avail[host] for i in r.get("ingredients", [])):
+                    for x in r["results"][1:]:
+                        # raw materials only: items nothing else makes (stone), not oil fractions
+                        if x["name"] not in avail[host] and x.get("type") == "item" and x["name"] not in makers:
+                            avail[host].add(x["name"])
+                            grew = True
+
     local_to = {}
     for sig, planet in qt.IMPORT_ITEM_SIGNATURES.items():
         local_to[sig] = planet
