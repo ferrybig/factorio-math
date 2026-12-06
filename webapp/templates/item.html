@@ -29,6 +29,18 @@
       low density structure...). Each level costs 1.5&times; the last, so the +300% cap (level 30) is out of reach.</span>
   </form>
 
+  <form class="inside-shallow rank-controls" id="rank-controls">
+    <label>At
+      <input class="textfield textfield-small" type="number" id="rank-rate" min="0" step="any" value="10">
+    </label>
+    <span>legendary {{ item|display }} per</span>
+    <select class="dropdown" id="rank-per">
+      <option value="s">second</option>
+      <option value="min">minute</option>
+    </select>
+    <span class="settings-note">the numbers under the bars show what each loop needs at this rate</span>
+  </form>
+
   <div class="inside-deep ranking-wrap">
     <div class="ranking-head" aria-hidden="true">
       <span>#</span><span>Loop</span>
@@ -60,6 +72,7 @@
             {% else %}{{ icon(r.machine, 16) }}{{ r.machine|display }} · {{ r.n_qual }}×Q{% if r.n_prod %} {{ r.n_prod }}×P{% endif %}{% endif %}
             · {{ r.host }}{% if r.imports %} · imports {{ r.imports|join(", ") }}{% endif %}
           </div>
+          {% if tradeoffs[i] %}<div class="rank-tradeoff">{{ tradeoffs[i] }}</div>{% endif %}
           {% if r.tags or dominated[i] is not none %}<div class="rank-tags">
             {% for t in r.tags %}<span class="tag">{{ t|lower }}</span>{% endfor %}
             {% if dominated[i] is not none %}<span class="tag tag-dominated" title="#{{ dominated[i] + 1 }} needs no more input, area, power or quality modules than this loop, and less of at least one">beaten by #{{ dominated[i] + 1 }}</span>{% endif %}
@@ -67,7 +80,7 @@
         </div>
         {% for m in metrics %}
         {% set b = bars[i][m.key] %}
-        <div class="metric" data-label="{{ m.label }}"
+        <div class="metric" data-label="{{ m.label }}" data-metric="{{ m.key }}" data-per-unit="{{ b.value }}"
              title="{{ b.value|num }} {{ m.unit }} ({{ '%.2f'|format(b.factor) }}× the best loop's need){% if m.key == 'input' %}
 Per 1 legendary {{ item|display }}, normal quality in:
 {% for i in r.per_unit.inputs %}{{ i.rate|num }} {{ i.name|display }}{% if i.type == 'fluid' %} (fluid){% endif %} = {{ i.raw|num }} raw
@@ -75,6 +88,7 @@ Per 1 legendary {{ item|display }}, normal quality in:
           {% set tone = "good" if b.fill > 0.95 else ("ok" if b.fill >= 0.5 else ("meh" if b.fill >= 0.2 else "bad")) %}
           <div class="bar"><div class="bar-fill tone-{{ tone }}" style="width: {{ '%.1f'|format([b.fill * 100, 1.5]|max) }}%"></div></div>
           <div class="bar-label">{% if b.factor < 1.005 %}best{% else %}×{{ b.factor|num }}{% endif %}</div>
+          <div class="bar-abs"></div>
         </div>
         {% endfor %}
         <div class="rank-action">
@@ -85,9 +99,10 @@ Per 1 legendary {{ item|display }}, normal quality in:
     </ol>
   </div>
   <p class="note">
-    Bars compare the loops per legendary item: a full bar is the best loop, ×N means N times the best
-    loop's need (bar filled 1/N). Hover a bar for the number. Greyed-out loops are beaten on every
-    bar by another loop. Area and module counts assume normal-quality buildings, and legendary
+    Bars compare the loops: a full bar is the best loop, ×N means N times the best loop's need (bar
+    filled 1/N). The number under a bar is what the loop needs at the rate above (resources in raw items
+    per second; hover that bar for the inputs). Greyed-out loops are beaten on every bar by another loop;
+    a loop that wins some bars and loses others is a trade-off, summed up under its name. Area and module counts assume normal-quality buildings, and legendary
     speed beacons in range of every all-productivity crafter: 8 around a 3×3 or 4×4 building, 10
     around a 5×5, 3 on Aquilo (the planner lets you change both).
   </p>
@@ -97,7 +112,7 @@ Per 1 legendary {{ item|display }}, normal quality in:
   <h2 class="window-title"><span id="plan-title">Build plan</span><span class="drag" aria-hidden="true"></span></h2>
   <form class="inside-shallow plan-controls" id="plan-controls">
     <label>I need
-      <input class="textfield textfield-small" type="number" id="plan-rate" min="0" step="any" value="1">
+      <input class="textfield textfield-small" type="number" id="plan-rate" min="0" step="any" value="10">
     </label>
     <span>legendary {{ item|display }} per</span>
     <select class="dropdown" id="plan-per">

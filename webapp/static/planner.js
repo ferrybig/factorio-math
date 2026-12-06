@@ -18,6 +18,8 @@
   const beaconsEl = document.getElementById("plan-beacons");
   const beqEl = document.getElementById("plan-beq");
   const beaconControls = document.getElementById("plan-beacon-controls");
+  const rankRateEl = document.getElementById("rank-rate");
+  const rankPerEl = document.getElementById("rank-per");
   const rowEls = [...document.querySelectorAll(".rank-row")];
   let pick = null;
 
@@ -63,13 +65,15 @@
   const params = new URLSearchParams(location.search);
   if (params.has("rate")) rateEl.value = params.get("rate");
   if (params.get("per") === "min") perEl.value = "min";
+  rankRateEl.value = rateEl.value;
+  rankPerEl.value = perEl.value;
   if (data.tierMultiplier[params.get("bq")]) bqEl.value = params.get("bq");
   if ([...beltEl.options].some((o) => o.value === params.get("belt"))) beltEl.value = params.get("belt");
   if (data.tierMultiplier[params.get("beq")]) beqEl.value = params.get("beq");
 
   function saveState() {
     const p = new URLSearchParams(location.search);
-    p.set("pick", pick);
+    if (pick !== null) p.set("pick", pick);
     p.set("rate", rateEl.value);
     p.set("per", perEl.value);
     p.set("bq", bqEl.value);
@@ -98,7 +102,37 @@
   // Enter in a field must not submit (no inline onsubmit: the site's CSP blocks inline handlers)
   document.getElementById("plan-controls").addEventListener("submit", (event) => event.preventDefault());
   rowEls.forEach((el, i) => el.addEventListener("click", () => select(i, true)));
-  [rateEl, perEl, bqEl, beltEl, beaconsEl, beqEl].forEach((el) => el.addEventListener("input", () => { render(); saveState(); }));
+  [rateEl, perEl, bqEl, beltEl, beaconsEl, beqEl].forEach((el) => el.addEventListener("input", () => {
+    rankRateEl.value = rateEl.value;
+    rankPerEl.value = perEl.value;
+    updateRanking();
+    render();
+    saveState();
+  }));
+  // the rate above the ranking is the planner's rate, kept in sync both ways
+  document.getElementById("rank-controls").addEventListener("submit", (event) => event.preventDefault());
+  [rankRateEl, rankPerEl].forEach((el) => el.addEventListener("input", () => {
+    rateEl.value = rankRateEl.value;
+    perEl.value = rankPerEl.value;
+    updateRanking();
+    render();
+    saveState();
+  }));
+
+  // The numbers under the ranking bars: each metric is per 1 legendary/s, so scale by the rate.
+  const ABS = {
+    input: (v) => `${fmt(v)} raw/s`,
+    area: (v) => `~${fmt(v)} tiles`,
+    power: (v) => fmtPower(v * 1e6).join(" "),
+    quality_modules: (v) => `${fmt(v)} modules`,
+  };
+  function updateRanking() {
+    const perSec = Math.max(0, parseFloat(rankRateEl.value) || 0) / (rankPerEl.value === "min" ? 60 : 1);
+    document.querySelectorAll(".metric[data-metric]").forEach((m) => {
+      const out = m.querySelector(".bar-abs");
+      if (out) out.textContent = ABS[m.dataset.metric](parseFloat(m.dataset.perUnit) * perSec);
+    });
+  }
 
   // ---------- rendering ----------
   function card(label, value, sub, icon = "") {
@@ -617,6 +651,7 @@
   }
 
   // ---------- initial selection ----------
+  updateRanking();
   const fromUrl = parseInt(params.get("pick"), 10);
   const beaconsFromUrl = params.has("beacons") ? params.get("beacons") : null;
   if (params.has("pick") && data.rows[fromUrl]) select(fromUrl, false, false, beaconsFromUrl);

@@ -102,6 +102,49 @@ def bar_rows(rows):
     return out
 
 
+METRIC_NOUN = dict(input="resources", area="area", power="power", quality_modules="quality modules")
+
+
+def _factor(x):
+    return f"{x:.0f}" if x >= 10 else f"{x:.1f}"
+
+
+def _joined(words):
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def tradeoffs(rows, dominated):
+    """Per row: one plain sentence on how it differs from loop #1, for loops that aren't beaten
+    by another (they win some bar and lose others -- the reason to still look at them), else
+    None. Metrics with the same factor are merged: 'needs 4.9x the resources, but 13x less
+    area, power and quality modules'."""
+    values = [metric_values(r) for r in rows]
+    out = [None]
+    for i in range(1, len(rows)):
+        if dominated[i] is not None:
+            out.append(None)
+            continue
+        worse, better = {}, {}
+        for m in METRICS:
+            a, b = values[i][m["key"]], values[0][m["key"]]
+            if a <= 0 or b <= 0:
+                continue
+            f = a / b
+            if f > 1.05:
+                worse.setdefault(_factor(f), []).append(METRIC_NOUN[m["key"]])
+            elif f < 0.95:
+                better.setdefault(_factor(1 / f), []).append(METRIC_NOUN[m["key"]])
+        parts = [f"needs {f}× the {_joined(w)}" for f, w in worse.items()]
+        good = [f"{f}× less {_joined(w)}" for f, w in better.items()]
+        if not parts and not good:
+            out.append(None)
+        elif parts and good:
+            out.append(f"vs #1: {_joined(parts)}, but {_joined(good)}")
+        else:
+            out.append("vs #1: " + _joined(parts or good))
+    return out
+
+
 def dominated_by(rows):
     """Per row: the index of the best-ranked other row that is at least as good on all four
     metrics and strictly better on one (so this row is never the right choice), or None."""
@@ -162,8 +205,9 @@ def item_context(service, item, options):
                  speed_module_consumption=svc.qt.SPEED_MODULE_CONSUMPTION,
                  min_speed=svc.qt.MIN_SPEED, min_consumption=svc.qt.MIN_CONSUMPTION,
                  beacons_for_power=svc.qt.BEACONS_PER_CRAFTER_FOR_POWER)
+    dominated = dominated_by(rows)
     return dict(item=item, options=options, rows=rows, model=model,
-                bars=bar_rows(rows), dominated=dominated_by(rows), metrics=METRICS,
+                bars=bar_rows(rows), dominated=dominated, tradeoffs=tradeoffs(rows, dominated), metrics=METRICS,
                 tiers=svc.TIERS, tier_multiplier=svc.TIER_MULTIPLIER, belts=service.belts(),
                 research_levels=svc.RESEARCH_LEVELS, default_options=svc.DEFAULT_OPTIONS,
                 icon_data=icon_subset(rows, item))
