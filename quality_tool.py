@@ -229,6 +229,39 @@ def solve_self_decay(p, q_craft, q_rec, top=TOP, iters=5000, n_out=1, detail=Fal
     return 1.0, legendary
 
 
+def solve_detour(out_per_craft, ret_per_item, p_det, q_craft, q_det, q_rec, top=TOP, iters=5000):
+    """Self loop with a lossless detour stage between crafter and recycler: everything the
+    crafter makes below legendary goes through a second recipe that takes the item as its
+    only ingredient (concrete -> hazard concrete, 1:1) and whose recycling returns the base
+    recipe's own ingredients. The detour is one more quality roll without the recycler's 75%
+    loss. Legendary items come straight out of the crafter and are kept; everything the
+    detour makes (any tier) is recycled. Single external feed at tier 1, per 1 craft/s.
+    Returns (external_input, legendary_output, c, S, D, H, I): crafts/s per tier, items
+    crafted, items sent into the detour crafter, detour items made, sets returned."""
+    Pl, Pd, Rc = transition(q_craft, top), transition(q_det, top), transition(q_rec, top)
+    c = np.zeros(top)
+    c[0] = 1.0
+
+    def step(c):
+        S = out_per_craft * (c @ Pl)
+        D = S.copy()
+        D[top - 1] = 0.0
+        H = (1 + p_det) * (D @ Pd)
+        I = ret_per_item * (H @ Rc)
+        return S, D, H, I
+
+    for _ in range(iters):
+        I = step(c)[3]
+        new = I.copy()
+        new[0] = 1.0
+        if np.allclose(new, c, atol=1e-12, rtol=1e-10):
+            c = new
+            break
+        c = new
+    S, D, H, I = step(c)
+    return 1.0 - I[0], S[top - 1], c, S, D, H, I
+
+
 def solve_multifeed(feed_batches, out_per_craft, ret_sets_per_item, q_craft, q_rec, top=TOP, iters=5000):
     Pl, Rc = transition(q_craft, top), transition(q_rec, top)
     feed_batches = np.array(feed_batches, dtype=float)
@@ -500,6 +533,44 @@ def find_self_candidate(item, recipes, surfaces=None):
                 craft_time=craft_time, recycle_time=recycle_time, ingredients=ing_items)
 
 
+def find_detour(item, r, rec, recipes_by_name):
+    """A recipe that turns `item` 1:1 into another item (its ONLY ingredient, same count out)
+    whose recycling gives back exactly what recycling `item` gives (hazard concrete). Chaining
+    it after the base recipe adds a quality roll without any loss. Returns the recipe or None;
+    the first match, if several."""
+    want = {(x["name"], x["amount"]) for x in rec.get("results", [])}
+    for v in recipes_by_name.values():
+        ing = v.get("ingredients", [])
+        if v["name"] == item or len(ing) != 1 or ing[0].get("name") != item or ing[0].get("type") != "item":
+            continue
+        res = v.get("results", [])
+        if len(res) != 1 or res[0]["name"] != v["name"] or res[0]["amount"] != ing[0]["amount"]:
+            continue
+        vrec = recipes_by_name.get(v["name"] + "-recycling")
+        if vrec and {(x["name"], x["amount"]) for x in vrec.get("results", [])} == want:
+            return v
+    return None
+
+
+def find_detour_candidate(item, recipes, surfaces=None):
+    """The self candidate plus its detour stage (see find_detour), or None."""
+    by_name = {r["name"]: r for r in recipes}
+    r, rec = by_name.get(item), by_name.get(item + "-recycling")
+    if r is None or rec is None:
+        return None
+    c = find_self_candidate(item, recipes, surfaces)
+    if c is None or c["returns_self"] or not c["returns_ingredients"]:
+        return None
+    v = find_detour(item, r, rec, by_name)
+    if v is None:
+        return None
+    vrec = by_name[v["name"] + "-recycling"]
+    c.update(detour=v["name"], detour_category=v.get("category"), detour_allow_prod=bool(v.get("allow_productivity")),
+             detour_n=v["results"][0]["amount"], detour_time=v.get("energy_required") or 0.5,
+             recycle_time=vrec.get("energy_required") or 0.5)
+    return c
+
+
 def find_recycle_only_candidate(item, rec, surfaces=None):
     """Item with no recipe of its own name (uranium-235 comes from uranium-processing and
     kovarex) whose recycling returns the item itself: the only self loop is recyclers alone --
@@ -690,6 +761,39 @@ def loop_flows(c, item, ext_in, c_arr, S_arr, R_arr, I_arr, legendary_real_rate,
                 inputs=inputs, outputs=outputs)
 
 
+def detour_flows(c, det, D_arr, H_arr, legendary_real_rate, recycler, args):
+    """The detour stage of a detour loop, per 1 legendary item/s: items into the detour
+    crafter per tier (D), what it makes (H), its crafters per tier at 100% speed and at its
+    module speed, and the quality edges (tier in -> tier out)."""
+    scale = 1.0 / legendary_real_rate
+    machine = det["machine"]
+    speed = machine["speed"] * max(MIN_SPEED, 1 - det["n_qual"] * 0.05 - det["n_prod"] * 0.15)
+    crafts = D_arr / c["detour_n"] * scale
+    edges = D_arr[:, None] * (1 + det["p"]) * transition(det["q"]) * scale
+    return dict(detour=c["detour"], detour_machine=machine["name"], detour_n_qual=det["n_qual"],
+                detour_n_prod=det["n_prod"], detour_p=det["p"], detour_q=det["q"],
+                detour_crafts=crafts.tolist(), detour_items_in=(D_arr * scale).tolist(),
+                detour_items=(H_arr * scale).tolist(), detour_edges=edges.tolist(),
+                detour_machines=(crafts * c["detour_time"] / speed).tolist(),
+                detour_machines_base=(crafts * c["detour_time"] / machine["speed"]).tolist(),
+                detour_craft_speed=speed, detour_crafter_w=machine["energy"] * (1 if machine["electric"] else BURNER_SPOILAGE_FACTOR),
+                detour_electric=machine["electric"],
+                detour_recycle_time=c["recycle_time"])
+
+
+def add_detour_cost(per_unit, flows):
+    """Fold the detour crafters into the loop's module, size and power totals (all per 1
+    legendary item/s, like the rest of per_unit)."""
+    n = sum(flows["detour_machines"])
+    per_unit["detour_machine_count"] = n
+    per_unit["modules_needed"] += n * (flows["detour_n_qual"] + flows["detour_n_prod"])
+    per_unit["quality_modules"] += n * flows["detour_n_qual"]
+    per_unit["prod_modules"] += n * flows["detour_n_prod"]
+    per_unit["size"] += estimate_size(flows["detour_machine"], n, 0)
+    consumption = 1 + flows["detour_n_prod"] * PROD_MODULE_CONSUMPTION
+    per_unit["power_w"] += n * flows["detour_crafter_w"] * max(MIN_CONSUMPTION, consumption)
+
+
 def evaluate_candidate(c, item, machines, recycler, q_rec, args):
     recycle_only = c.get("recycle_only", False)
     # a recycle-only loop has no crafter; the recycler stands in so the machine maths is
@@ -698,6 +802,19 @@ def evaluate_candidate(c, item, machines, recycler, q_rec, args):
     if machine is None:
         return None
     research_extra, uncapped = research_bonus(c["name"], args)
+
+    det = None
+    det_arrays = None
+    if c.get("detour"):
+        det_machine = pick_machine(c["detour_category"], machines)
+        if det_machine is None:
+            return None
+        det_extra, det_uncapped = research_bonus(c["detour"], args)
+        # no productivity modules unless the detour recipe takes them; all slots on quality
+        n_q_d, n_p_d, p_d, q_d = max(best_split(det_machine, c["detour_allow_prod"], args.quality_effect,
+                                                 args.prod_effect), key=lambda x: x[3] * 1000 + x[2])
+        p_d = apply_cap(p_d, det_extra, det_uncapped) if det_extra else p_d
+        det = dict(machine=det_machine, n_qual=n_q_d, n_prod=n_p_d, p=p_d, q=q_d)
 
     splits = [(0, 0, 0.0, 0.0)] if recycle_only else best_split(
         machine, c["allow_prod"], args.quality_effect, args.prod_effect)
@@ -719,6 +836,12 @@ def evaluate_candidate(c, item, machines, recycler, q_rec, args):
                                                                         n_out=n_out, detail=True,
                                                                         craft=not recycle_only)
             legendary_real_rate = leg
+        elif det:
+            ret_per_item = 0.25 / n_out
+            ext_in, leg, c_arr, S_arr, D_arr, R_arr, I_arr = solve_detour(
+                out_per_craft, ret_per_item, det["p"], q_craft, det["q"], q_rec)
+            legendary_real_rate = leg
+            det_arrays = D_arr
         else:
             ret_per_item = 0.25 / n_out
             ext_in, leg, c_arr, S_arr, R_arr, I_arr = solve(1.0, out_per_craft, ret_per_item, q_craft, q_rec,
@@ -731,14 +854,16 @@ def evaluate_candidate(c, item, machines, recycler, q_rec, args):
         if best is None or ratio < best[0]:
             best = (ratio, machine["name"], n_qual, n_prod, p_total, q_craft,
                      c_arr, S_arr, R_arr, I_arr, ext_in, w_in, legendary_real_rate,
-                     out_per_craft, ret_per_item)
+                     out_per_craft, ret_per_item, det_arrays)
 
     if best is None:
         return None
     (ratio, mach, nq, npth, p_, q_, c_arr, S_arr, R_arr, I_arr, ext_in, w_in, legendary_real_rate,
-     out_per_craft, ret_per_item) = best
+     out_per_craft, ret_per_item, det_arrays) = best
     flows = loop_flows(c, item, ext_in, c_arr, S_arr, R_arr, I_arr, legendary_real_rate,
                        out_per_craft, ret_per_item, q_, q_rec)
+    if det:
+        flows.update(detour_flows(c, det, det_arrays, R_arr, legendary_real_rate, recycler, args))
     rows = []
     for host, size_penalty in c["host_options"]:
         imports = set(c["imports"])
@@ -754,6 +879,8 @@ def evaluate_candidate(c, item, machines, recycler, q_rec, args):
         if per_unit is None:
             continue
         per_unit.update(flows)
+        if det:
+            add_detour_cost(per_unit, flows)
         modules_needed = per_unit["modules_needed"] * SCORE_RATE
         size = per_unit["size"] * SCORE_RATE
         power_w = per_unit["power_w"] * SCORE_RATE
@@ -761,7 +888,7 @@ def evaluate_candidate(c, item, machines, recycler, q_rec, args):
         rows.append(dict(ratio=ratio, machine=mach, n_qual=nq, n_prod=npth, p=p_, q=q_,
                           modules_needed=modules_needed, size=size, power_w=power_w,
                           host=host, size_penalty=size_penalty,
-                          imports=imports, mode=c["mode"], name=c["name"], complexity=1,
+                          imports=imports, mode=c["mode"], name=c["name"], complexity=2 if det else 1, detour=c.get("detour"),
                           craft_time=c["craft_time"], recycle_time=c["recycle_time"],
                           machine_electric=machine["electric"], recycler_slots=recycler["slots"],
                           q_rec=q_rec, per_unit=per_unit))
@@ -815,6 +942,9 @@ def analyze(item, recipes, machines, recycler, args, surfaces=None):
     self_c = find_self_candidate(item, recipes, surfaces)
     if self_c is not None:
         raw_candidates.append(self_c)
+    detour_c = find_detour_candidate(item, recipes, surfaces)
+    if detour_c is not None:
+        raw_candidates.append(detour_c)
 
     results = []
     for c in raw_candidates:
@@ -880,7 +1010,7 @@ def main():
     for r in results:
         vs_best = f"{r['vs_best']*100:.0f}%"
         imports = ",".join(sorted(r["imports"])) if r["imports"] else "-"
-        name_mode = f"{r['name']}"
+        name_mode = f"{r['name']}" + (f" +{r['detour']}" if r.get("detour") else "")
         qp_str = f"{r['n_qual']}Q{r['n_prod']}P"
         print(f"{name_mode:<22} {r['mode']:<10} {r['machine']:<18} {qp_str:<8} "
               f"{r['ratio']:>8.2f} {vs_best:>8} {r['modules_needed']:>9.1f} {r['effective_size']:>10.0f} "
