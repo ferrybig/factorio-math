@@ -3,7 +3,7 @@ Model layer for the web UI: loads the game dumps once, runs quality_tool.analyze
 caches the results (in memory, plus a JSON file per item/options under .cache/ so the
 cache survives restarts).
 
-The disk cache key includes a hash of quality_tool.py and the size/mtime of the data
+The disk cache key includes a hash of quality_tool.py and supply.py and the size/mtime of the data
 dumps, so changing the math or refreshing the dumps invalidates old entries by itself.
 """
 import hashlib
@@ -107,8 +107,11 @@ class AnalysisService:
         self._memory = {}
         self._key_locks = {}
         self._key_locks_lock = threading.Lock()
-        with open(qt.__file__, "rb") as f:
-            code_hash = hashlib.sha256(f.read()).hexdigest()[:16]
+        code = hashlib.sha256()
+        for path in (qt.__file__, os.path.join(qt.HERE, "supply.py")):
+            with open(path, "rb") as f:
+                code.update(f.read())
+        code_hash = code.hexdigest()[:16]
         data_files = [os.path.join(qt.HERE, n) for n in ("recipes_list.json", "data-raw-dump.json")]
         self._version = code_hash + "|" + "|".join(_file_fingerprint(p) for p in data_files)
 

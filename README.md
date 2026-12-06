@@ -157,6 +157,12 @@ For every candidate it also reports:
   production plan, and weighs every raw item the same. The underlying loop `ratio` (normal
   input per legendary output, independent of batch sizes and craft times) is still in each
   row.
+- **`--intermediates`** — also counts the machines that make those normal-quality inputs
+  from mined resources (`supply.py`: furnaces, miners, foundries... each at base speed, no
+  modules, no beacons, the same recipe pick as `raw/leg`), adding their tiles and power to
+  the row. Without it only the loop itself (crafters, recyclers, beacons) is counted, so an
+  extraction loop looks cheaper than it is: it still has to make the normal target item.
+  Each row's `supply` field lists the machines per stage.
 - **mods@60/s** / **tiles@60/s** — real machine/module/space cost at a 60-items/s target
   output rate, accounting for actual craft times (so a slow recipe like artillery-shell
   correctly needs far more machines than a fast one like turbo-transport-belt, which a

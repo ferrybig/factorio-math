@@ -1014,14 +1014,19 @@ DEFAULT_OPTIONS = dict(
 )
 
 
-def analyze(item, recipes, machines, recycler, args, surfaces=None, raw_cost=None):
+def analyze(item, recipes, machines, recycler, args, surfaces=None, raw_cost=None, supply=None,
+            include_supply=False):
     """Every viable loop for `item`, best score first (an empty list if there's none).
     args needs the DEFAULT_OPTIONS fields. Each row is a plain dict; row["per_unit"] holds
     machine/module/power/flow numbers per 1 legendary item/s. surfaces (build_surface_index)
     restricts hosts to where each recipe's surface_conditions allow it; None = unrestricted.
     raw_cost (make_raw_cost) prices every normal-quality input in raw items, so loops that
     need different extra ingredients rank on what they really consume (row["raw_input"], per
-    legendary item); without it only recipes with no mined-resource info are used."""
+    legendary item); without it only recipes with no mined-resource info are used.
+    supply (supply.make_supply) adds row["supply"], the machines that produce the normal-quality
+    inputs from mined resources; with include_supply their area and power also count in the
+    row's size and power_w (so in the score), making loops that eat different intermediates
+    comparable on the whole chain."""
     raw_cost = raw_cost or make_raw_cost(recipes)
     q_rec = recycler["slots"] * args.quality_effect
 
@@ -1049,6 +1054,11 @@ def analyze(item, recipes, machines, recycler, args, surfaces=None, raw_cost=Non
         for i in r["per_unit"]["inputs"]:
             i["raw"] = i["rate"] * raw_cost(i["name"], i["type"] == "fluid")   # raw items this input stands for
         r["raw_input"] = sum(i["raw"] for i in r["per_unit"]["inputs"])
+        if supply is not None:
+            r["supply"] = supply.scale(r["per_unit"]["inputs"])
+            if include_supply:
+                r["size"] += r["supply"]["size"] * SCORE_RATE
+                r["power_w"] += r["supply"]["power_w"] * SCORE_RATE
     best_ratio = min(r["raw_input"] for r in results if r["raw_input"] > 0) if any(r["raw_input"] > 0 for r in results) else 1.0
     for r in results:
         r["effective_size"] = r["size"] * r["size_penalty"]
@@ -1081,6 +1091,8 @@ def main():
                                  epilog=SCORE_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("item")
     p.add_argument("--chain", action="store_true")
+    p.add_argument("--intermediates", action="store_true",
+                   help="count the machines that make the normal-quality inputs from mined resources")
     for opt, default in DEFAULT_OPTIONS.items():
         p.add_argument("--" + opt.replace("_", "-"), type=float, default=default)
     args = p.parse_args()
@@ -1090,8 +1102,10 @@ def main():
     recycler = next(m for m in machines if m["name"] == "recycler")
     q_rec = recycler["slots"] * args.quality_effect
 
-    results = analyze(args.item, recipes, machines, recycler, args, build_surface_index(raw),
-                      make_raw_cost(recipes, build_resource_index(raw)))
+    import supply as supply_mod
+    raw_cost = make_raw_cost(recipes, build_resource_index(raw))
+    results = analyze(args.item, recipes, machines, recycler, args, build_surface_index(raw), raw_cost,
+                      supply_mod.make_supply(recipes, raw, machines, raw_cost), args.intermediates)
     if not results:
         print(f"No viable craft+recycle loop found for '{args.item}'.")
         sys.exit(0)
