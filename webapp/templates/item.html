@@ -68,7 +68,10 @@
         {% for m in metrics %}
         {% set b = bars[i][m.key] %}
         <div class="metric" data-label="{{ m.label }}"
-             title="{{ b.value|num }} {{ m.unit }} ({{ '%.2f'|format(b.factor) }}× the best loop's need)">
+             title="{{ b.value|num }} {{ m.unit }} ({{ '%.2f'|format(b.factor) }}× the best loop's need){% if m.key == 'input' %}
+Per 1 legendary {{ item|display }}, normal quality in:
+{% for i in r.per_unit.inputs %}{{ i.rate|num }} {{ i.name|display }}{% if i.type == 'fluid' %} (fluid){% endif %} = {{ i.raw|num }} raw
+{% endfor %}Out: 1 legendary {{ item|display }}{% for o in r.per_unit.outputs if not o.target %}, {{ o.rate|num }} legendary {{ o.name|display }}{% endfor %}{% endif %}">
           {% set tone = "good" if b.fill > 0.95 else ("ok" if b.fill >= 0.5 else ("meh" if b.fill >= 0.2 else "bad")) %}
           <div class="bar"><div class="bar-fill tone-{{ tone }}" style="width: {{ '%.1f'|format([b.fill * 100, 1.5]|max) }}%"></div></div>
           <div class="bar-label">{% if b.factor < 1.005 %}best{% else %}×{{ b.factor|num }}{% endif %}</div>

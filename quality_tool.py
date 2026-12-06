@@ -1029,7 +1029,9 @@ def analyze(item, recipes, machines, recycler, args, surfaces=None, raw_cost=Non
         return []
 
     for r in results:
-        r["raw_input"] = sum(i["rate"] * raw_cost(i["name"], i["type"] == "fluid") for i in r["per_unit"]["inputs"])
+        for i in r["per_unit"]["inputs"]:
+            i["raw"] = i["rate"] * raw_cost(i["name"], i["type"] == "fluid")   # raw items this input stands for
+        r["raw_input"] = sum(i["raw"] for i in r["per_unit"]["inputs"])
     best_ratio = min(r["raw_input"] for r in results if r["raw_input"] > 0) if any(r["raw_input"] > 0 for r in results) else 1.0
     for r in results:
         r["effective_size"] = r["size"] * r["size_penalty"]
