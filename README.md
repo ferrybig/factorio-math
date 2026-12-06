@@ -159,15 +159,16 @@ For every candidate it also reports:
   row.
 - **`--intermediates`** — also counts the machines that make those normal-quality inputs
   from mined resources (`supply.py`: furnaces, miners, foundries... each at base speed, no
-  modules, no beacons, the same recipe pick as `raw/leg`), adding their tiles and power to
-  the row. Without it only the loop itself (crafters, recyclers, beacons) is counted, so an
+  at the best productivity setup of their recipe: every slot on productivity modules where the
+  recipe takes them, plus the research bonus, under the +300% cap; no beacons), adding their tiles
+  and power to the row, and replacing `raw/leg` with what the chain really mines or brings in. Without it only the loop itself (crafters, recyclers, beacons) is counted, so an
   extraction loop looks cheaper than it is: it still has to make the normal target item.
   Each row's `supply` field lists the machines per stage. The chain follows the row's surface:
   recipes the surface forbids are out, only what its planet mines or pumps (resources, tile
   fluids: water, lava, heavy oil, ammoniacal solution; what an item spoils into counts as made from it:
   Gleba's iron and copper ore come from bacteria, made by the iron-bacteria recipe or cultivated)
-  is there, and the recipe with the fewest imports wins, then the item's own recipe, then
-  the fewest raw items. So plastic is `plastic-bar` in a cryogenic plant on Nauvis, Vulcanus
+  is there, and the recipe with the best score wins, scored like the ranking: raw items against
+  the cheapest alternative (an imported item counts as 10 raw items), area and power of its machines. So plastic is `plastic-bar` in a cryogenic plant on Nauvis, Vulcanus
   (coal liquefaction), Fulgora and Aquilo (coal brought in), and `bioplastic` in a biochamber on
   Gleba; iron plates on Vulcanus come from casting lava. Barrelable fluids can be imported,
   molten metal and ammonia cannot. A row that can be built anywhere (and the Space Platform,

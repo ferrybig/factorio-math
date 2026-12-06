@@ -144,7 +144,8 @@ class AnalysisService:
                                                items=self._loopable_items(recipes), belts=self._belts(raw),
                                                beacons=self._beacons(raw),
                                                raw_cost=raw_cost)
-                self._loaded.supply = supply.make_supply(recipes, raw, machines, raw_cost, self._loaded.surfaces)
+                self._loaded.raw = raw
+                self._loaded.supplies = {}   # (module tier, research) -> supply.make_supply(...): its productivity follows them
                 gone = self._unobtainable(recipes, raw)
                 self._loaded.items = [i for i in self._loaded.items if i not in gone]
                 # no loop through a loader or infinity chest either
@@ -269,7 +270,14 @@ class AnalysisService:
     def _compute(self, item, options):
         d = self._data()
         chain = options["intermediates"] == "on"
-        rows = qt.analyze(item, d.loop_recipes, d.machines, d.recycler, to_tool_args(options), d.surfaces, d.raw_cost,
-                          d.supply if chain else None, chain, True)
+        args = to_tool_args(options)
+        sup = None
+        if chain:
+            key = (options["modules"], options["research"])
+            with self._load_lock:
+                if key not in d.supplies:
+                    d.supplies[key] = supply.make_supply(d.recipes, d.raw, d.machines, d.raw_cost, d.surfaces, args)
+                sup = d.supplies[key]
+        rows = qt.analyze(item, d.loop_recipes, d.machines, d.recycler, args, d.surfaces, d.raw_cost, sup, chain, True)
         # round-trip through JSON so the in-memory copy matches what the disk cache returns
         return json.loads(json.dumps(dict(item=item, options=options, rows=rows), default=_json_default))
