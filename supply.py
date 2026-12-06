@@ -31,7 +31,7 @@ PLANETS = ("Nauvis", "Vulcanus", "Gleba", "Fulgora", "Aquilo")
 BARRELABLE = {"water", "sulfuric-acid", "crude-oil", "heavy-oil", "light-oil", "petroleum-gas", "lubricant",
               "fluoroketone-cold", "fluoroketone-hot"}
 BARREL = 50.0             # fluid units in a barrel: how much counts as one imported item
-IMPORT_PENALTY = 1000.0   # raw items an import "costs" when choosing a recipe: only to rank sources
+IMPORT_RAW = 10.0   # raw items one imported item counts as (a barrel of fluid too): shipping is dearer than mining it here
 
 
 def host_availability(raw, resources):
@@ -94,19 +94,43 @@ def net_recipe(r, name):
     return (made, ing) if made > 1e-9 else None
 
 
-def make_host_sources(recipes, raw, resources, surfaces):
+def _mining_table(raw, resources):
+    """item -> (mining time, resource category) for everything a drill can mine."""
+    table = {}
+    for rname, e in raw.get("resource", {}).items():
+        t = (e.get("minable") or {}).get("mining_time") or 1.0
+        for item in resources[rname]["produces"]:
+            table.setdefault(item, (t, resources[rname]["category"]))
+    return table
+
+
+def _drill_for(drills, cat):
+    cats = [d for d in drills if cat in d["categories"]] or [d for d in drills if "basic-solid" in d["categories"]]
+    return min(cats, key=lambda d: d["energy"] / d["speed"])   # least power per mined item
+
+
+def make_host_sources(recipes, raw, resources, surfaces, machines=None):
     """Function source(host, name, is_fluid) -> ('avail', None) | ('recipe', recipe) | ('import', None):
     where `name` comes from on that surface. Items and fluids the surface mines or pumps are
-    'avail'; otherwise the recipe that makes it with the fewest imports, then the item's own
-    recipe, then the fewest raw items (so plastic is plastic-bar in a cryogenic plant where there
-    is oil, and bioplastic in a biochamber on Gleba, where there is none); recipes the surface's
-    conditions forbid are out. Nothing makes it here: an item mined on another planet, or a
-    fluid pumped on another planet, is an import (barrels, trains, platforms), while items and
-    fluids nothing in the game provides (steam, a seed) are free."""
+    'avail'; anything else is made by the recipe with the best score, scored like the ranking
+    (quality_tool.DEFAULT_OPTIONS weights): raw items against the cheapest alternative (an imported
+    item counts as IMPORT_RAW of them), area and power of the machines, so a pinch of calcite brought
+    in does not rule out the foundry route. Recipes the surface's conditions forbid are out. That is how
+    plastic is plastic-bar in a cryogenic plant where there is oil or coal, and bioplastic in a
+    biochamber on Gleba. Nothing makes it here: an item mined on another planet, or a fluid pumped
+    on another planet, is an import (barrels, trains, platforms), while items and fluids nothing in
+    the game provides (steam, a seed) are free."""
+    machines = machines or qt.build_machine_index(raw)
     avail = host_availability(raw, resources)
     anywhere = set().union(*avail.values())
     makers = qt.producer_recipes(list(recipes) + spoil_recipes(raw))
     allowed = {}   # recipe name -> surfaces
+    drills = build_drill_index(raw)
+    mining = _mining_table(raw, resources)
+    host_mined = {h: set().union(*(r["produces"] for n, r in resources.items() if n in names))
+                  for h, names in _planet_entities(raw).items()}
+    d = qt.DEFAULT_OPTIONS
+    w_raw, w_tiles, w_power = d["w_ratio"], d["w_space"] * qt.SCORE_RATE, d["w_power"] * qt.SCORE_RATE / 1e6
 
     def ok(r, host):
         if r["name"] not in allowed:
@@ -128,61 +152,93 @@ def make_host_sources(recipes, raw, resources, surfaces):
                             avail[host].add(x["name"])
                             grew = True
 
-    local_to = {}
-    for sig, planet in qt.IMPORT_ITEM_SIGNATURES.items():
-        local_to[sig] = planet
+    local_to = dict(qt.IMPORT_ITEM_SIGNATURES)
     memo = {}
+
+    def raw_item(is_fluid):   # a mined item is one raw item; a pumped fluid is not counted
+        return 0.0 if is_fluid else 1.0
+
+    def leaf(kind, is_fluid, tiles=0.0, power=0.0, imp=0.0):
+        raw_cost = raw_item(is_fluid)
+        if kind == "import":   # brought in: an item costs IMPORT_RAW, a fluid IMPORT_RAW per barrel
+            raw_cost = IMPORT_RAW / (BARREL if is_fluid else 1.0)
+        return dict(kind=kind, recipe=None, raw=raw_cost, tiles=tiles, power=power, imp=imp)
+
+    def stage(r, made):
+        """Machines' tiles and power per 1 item/s of the recipe's main result."""
+        machine = qt.pick_machine(r["categories"], machines)
+        if r.get("synthetic") or machine is None:
+            return 0.0, 0.0
+        count = (1.0 / made) * (r.get("energy_required") or 0.5) / machine["speed"]   # made includes base productivity
+        h, v = qt.SIZE_CATEGORIES.get(machine["name"], (3, 6))
+        return count * h * v, count * machine["energy"] * (1 if machine["electric"] else qt.BURNER_SPOILAGE_FACTOR)
+
+    def mined_leaf(host, name):
+        t, cat = mining[name]
+        drill = _drill_for(drills, cat)
+        count = t / drill["speed"]
+        return leaf("avail", False, tiles=count * (drill["size"] + 1) ** 2, power=count * drill["energy"])
 
     def pick(host, name, is_fluid, visiting=()):
         key = (host, name, is_fluid)
         if key in memo:
             return memo[key]
         if name in avail.get(host, ()):
-            res = (0, 0.0 if is_fluid else 1.0, "avail", None)
+            res = mined_leaf(host, name) if (name in mining and name in host_mined.get(host, ()) and not is_fluid) \
+                else leaf("avail", is_fluid)
         else:
             options = [r for r in makers.get(name, []) if ok(r, host)] if name not in visiting else []
-            scored = []
+            cands = []
             for r in options:
                 net = net_recipe(r, name)
                 if net is None:
                     continue
                 made, ingredients = net
-                imports, raw_cost, feasible = 0, 0.0, True
+                machine = None if r.get("synthetic") else qt.pick_machine(r["categories"], machines)
+                made *= 1 + (machine["base_prod"] if machine else 0.0)   # a foundry's built-in +50%
+                tiles, power = stage(r, made)
+                total = dict(kind="recipe", recipe=r, raw=0.0, tiles=tiles, power=power, imp=0.0)
+                feasible = True
                 for i in ingredients:
-                    sub = pick(host, i["name"], i.get("type") == "fluid", visiting + (name,))
+                    fluid = i.get("type") == "fluid"
+                    sub = pick(host, i["name"], fluid, visiting + (name,))
                     if sub is None:
                         feasible = False
                         break
+                    f = i["amount"] / made
+                    total["raw"] += f * sub["raw"]
+                    total["tiles"] += f * sub["tiles"]
+                    total["power"] += f * sub["power"]
                     # imported amounts, fluids in barrels of 50: two imports are worse than one
-                    imports += sub[0] * i["amount"] / (BARREL if i.get("type") == "fluid" else 1.0)
-                    raw_cost += i["amount"] * sub[1]
+                    total["imp"] += f * sub["imp"] / (BARREL if fluid else 1.0)
                 if feasible:
-                    scored.append((imports / made, r["name"] != name, raw_cost / made, r))
+                    cands.append(total)
             can_import = name in BARRELABLE if is_fluid else True
             if name in anywhere and can_import:   # mined or pumped on another planet: bringing it in is an option too
-                scored.append((1.0, True, IMPORT_PENALTY, None))
-            if scored:
-                best = min(scored, key=lambda t: t[:3])
-                res = (best[0], best[2], "recipe" if best[3] else "import", best[3])
+                cands.append(leaf("import", is_fluid, imp=1.0))
+            if cands:
+                floor = min(c["raw"] for c in cands) + 1e-3
+                res = min(cands, key=lambda c: (round(w_raw * c["raw"] / floor + w_tiles * c["tiles"] + w_power * c["power"], 9),
+                                                c["recipe"] is None or c["recipe"]["name"] != name))
             elif name in visiting:
                 res = None   # a cycle: this branch is not a source
             elif is_fluid and not can_import and (name in anywhere or name in makers):
                 res = None   # molten metal, lava, ammonia...: cannot be shipped, has to be made here
             elif name in anywhere or name in makers:
-                res = (1, IMPORT_PENALTY, "import", None)   # made or mined elsewhere, cannot be made here
+                res = leaf("import", is_fluid, imp=1.0)   # made or mined elsewhere, cannot be made here
             else:
                 planet = next((p for sig, p in local_to.items() if sig in name), None)
                 if planet and planet != host and not is_fluid:
-                    res = (1, IMPORT_PENALTY, "import", None)   # a Gleba plant, Fulgora scrap... brought in
+                    res = leaf("import", is_fluid, imp=1.0)   # a Gleba plant, Fulgora scrap... brought in
                 else:
-                    res = (0, 0.0 if is_fluid else 1.0, "avail", None)   # nothing provides it: free / raw item
+                    res = leaf("avail", is_fluid)   # nothing provides it: free / raw item
         if name not in visiting:
             memo[key] = res
         return res
 
     def source(host, name, is_fluid=False):
         res = pick(host, name, is_fluid)
-        return ("import", None) if res is None else (res[2], res[3])
+        return ("import", None) if res is None else (res["kind"], res["recipe"])
 
     source.availability = avail
     return source
@@ -207,7 +263,7 @@ def make_supply(recipes, raw, machines=None, raw_cost=None, surfaces=None):
         t = (e.get("minable") or {}).get("mining_time") or 1.0
         for item in resources[rname]["produces"]:
             mining_time.setdefault(item, (t, resources[rname]["category"], (e.get("minable") or {}).get("required_fluid")))
-    host_source = make_host_sources(recipes, raw, resources, surfaces)
+    host_source = make_host_sources(recipes, raw, resources, surfaces, machines)
     host_mined = {h: set().union(*(r["produces"] for n, r in resources.items() if n in names))
                   for h, names in _planet_entities(raw).items()}
     memo = {}
