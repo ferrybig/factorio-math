@@ -42,13 +42,15 @@
         <span class="rank-no">{{ loop.index }}</span>
         <div class="rank-loop">
           <div class="rank-name">
-            {{ icon(r.name, 24) }}{{ r.name|display }}
+            {{ icon(r.name, 24) }}{{ r.name|display }}{% if r.detour %} {{ icon(r.detour, 24) }}<span class="detour-plus">+ {{ r.detour|display }}</span>{% endif %}
             {% if r.mode == "ingredient" %}
             <span class="badge badge-extract" title="Craft {{ r.name|display }} from {{ item|display }} and recycle it, at every quality, to extract legendary {{ item|display }}">extract</span>
             {% elif r.per_unit.kind == "decay" and r.per_unit.recycle_only %}
             <span class="badge badge-decay" title="{{ item|display }} has no recipe of its own and recycling it gives back {{ item|display }} itself: feed normal ones into recyclers and recycle the non-legendary ones over and over">recycle only</span>
             {% elif r.per_unit.kind == "decay" %}
             <span class="badge badge-decay" title="Recycling {{ item|display }} gives back {{ item|display }} itself: craft once, then recycle the non-legendary ones over and over">recycle only</span>
+            {% elif r.detour %}
+            <span class="badge badge-self" title="Craft {{ item|display }} itself, then turn everything below legendary into {{ r.detour|display }} (a 1:1 recipe, one more quality roll without losing anything) before recycling it, which returns the same ingredients">self loop + detour</span>
             {% else %}
             <span class="badge badge-self" title="Craft {{ item|display }} itself and recycle everything below legendary">self loop</span>
             {% endif %}

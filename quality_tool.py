@@ -778,6 +778,8 @@ def detour_flows(c, det, D_arr, H_arr, legendary_real_rate, recycler, args):
                 detour_machines_base=(crafts * c["detour_time"] / machine["speed"]).tolist(),
                 detour_craft_speed=speed, detour_crafter_w=machine["energy"] * (1 if machine["electric"] else BURNER_SPOILAGE_FACTOR),
                 detour_electric=machine["electric"],
+                detour_h=SIZE_CATEGORIES.get(machine["name"], (3, 3 + 3))[0],
+                detour_v=SIZE_CATEGORIES.get(machine["name"], (3, 3 + 3))[1],
                 detour_recycle_time=c["recycle_time"])
 
 

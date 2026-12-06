@@ -56,6 +56,7 @@ def icon_subset(rows, item):
     names.update("quality-" + t for t in svc.TIERS)
     for r in rows:
         names.update([r["name"], r["machine"]])
+        names.update(n for n in (r.get("detour"), r["per_unit"].get("detour_machine")) if n)
         names.update(x["name"] for x in r["per_unit"]["inputs"] + r["per_unit"]["outputs"])
     found = {n: ICON_SHEET["icons"][n] for n in names if n in ICON_SHEET["icons"]}
     return dict(url=ICON_SHEET["url"], cell=ICON_SHEET["cell"], width=ICON_SHEET["width"],
