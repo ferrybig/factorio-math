@@ -13,7 +13,7 @@
   </h1>
 
   <form class="inside-shallow settings" id="settings" data-item="{{ item }}"
-        data-default="{{ default_options.modules }}-{{ default_options.research }}">
+        data-default="{{ default_options.modules }}-{{ default_options.research }}-{{ default_options.intermediates }}">
     <label>Module quality
       <select class="dropdown" name="modules">
         {% for t in tiers %}<option value="{{ t }}" {% if t == options.modules %}selected{% endif %}>{{ t|display }}</option>{% endfor %}
@@ -24,7 +24,14 @@
         {% for key, r in research_levels.items() %}<option value="{{ key }}" {% if key == options.research %}selected{% endif %}>{{ r.label }}</option>{% endfor %}
       </select>
     </label>
-    <span class="settings-note">Module quality applies to quality &amp; productivity modules in every machine.
+    <label>Intermediates
+      <select class="dropdown" name="intermediates">
+        {% for key, label in intermediates.items() %}<option value="{{ key }}" {% if key == options.intermediates %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <span class="settings-note">Counted: area and power also include the furnaces, miners and assemblers that make every
+      normal-quality input from mined resources (base speed, no modules or beacons), so extraction loops pay for the
+      normal item they extract. Module quality applies to quality &amp; productivity modules in every machine.
       Late game research means level 20 of the productivity research: +200% on every capped recipe (steel, plastic,
       low density structure...). Each level costs 1.5&times; the last, so the +300% cap (level 30) is out of reach.</span>
   </form>
@@ -142,6 +149,8 @@ Per 1 legendary {{ item|display }}, normal quality in:
   <div class="inside-deep flow-wrap"><svg id="plan-flow" role="img" aria-label="Flowchart of the quality loop"></svg></div>
   <h3 class="subhead">Belt loads <span>every flow you need to belt, split by quality</span></h3>
   <div class="inside-deep table-wrap"><table class="tier-table" id="plan-belts"></table></div>
+  <h3 class="subhead" id="plan-supply-head" hidden>Making the inputs <span>normal quality, from mined resources</span></h3>
+  <div class="inside-deep table-wrap" id="plan-supply-wrap" hidden><table class="tier-table" id="plan-supply"></table></div>
   <h3 class="subhead">Machines per quality</h3>
   <div class="inside-deep table-wrap"><table class="tier-table" id="plan-tiers"></table></div>
   <p class="note" id="plan-note"></p>

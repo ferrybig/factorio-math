@@ -220,12 +220,20 @@
       cards += card("Beacons in range", `${model.n} <small>per crafter</small>`,
         `${slots} ${iconHtml("speed-module-3", 16, mq)} each · the total depends on your layout`, iconHtml("beacon", 24, beq));
     }
+    const sup = row.supply;   // machines making the normal inputs, when the page counts intermediates
+    const [supPower, supPowerUnit] = sup ? fmtPower(sup.power_w * k) : ["", ""];
+    if (sup) {
+      cards += card("Input machines", fmt(sum(sup.stages.map((s) => whole(s.machines * k)))),
+        `${sup.stages.length} stages from mined resources · ${supPower} ${supPowerUnit}`);
+    }
     cards += card("Power", `${power} ${powerUnit}`,
       (noCraft || row.machine_electric ? "at full load" : `incl. ${display(row.machine)} fuel (+20% for spoilage)`) +
       (model.n ? ` · beacons ≈ ${Math.min(data.model.beacons_for_power, model.n)} per crafter` : ""));
-    cards += card("Area", `~${fmt(model.area * row.size_penalty * k)}`, `tiles · ${row.host}`);
+    cards += card("Area", `~${fmt((model.area + (sup ? sup.size : 0)) * row.size_penalty * k)}`,
+      `tiles · ${row.host}${sup ? ` · incl. ~${fmt(sup.size * row.size_penalty * k)} for the inputs` : ""}`);
     document.getElementById("plan-summary").innerHTML = cards;
 
+    renderSupply(row, k, bq);
     renderBelts(row, pu, perSec, flow, unit);
     renderTable(row, pu, crafters, recyclers, detour, flow, unit);
     if (pu.kind === "decay") renderDecayFlow(row, pu, crafters, recyclers, flow, unit);
@@ -246,6 +254,24 @@
       `${model.n ? ` and ${model.n} ${beq} beacons in range (${slots} ${mq} speed modules each)` : ""}; ` +
       `${bq} buildings run ${data.tierMultiplier[bq]}× faster than normal ones. ` +
       `Power and area are estimates; input and output rates are exact for this model.`;
+  }
+
+  // The machines that make the normal-quality inputs from mined resources (supply.py), one row
+  // per recipe or ore, shared by every quality tier since these all run at normal quality.
+  function renderSupply(row, k, bq) {
+    const head = document.getElementById("plan-supply-head");
+    const wrap = document.getElementById("plan-supply-wrap");
+    const sup = row.supply;
+    head.hidden = wrap.hidden = !sup;
+    if (!sup) return;
+    const rows = sup.stages.map((s) => `<tr><th>${iconHtml(s.name, 20)} ${display(s.name)}${s.kind === "mining" ? " (mined)" : ""}</th>` +
+      `<td>${iconHtml(s.machine, 20, bq)} ${display(s.machine)}</td><td>${fmt(whole(s.machines * k))}</td>` +
+      `<td><span class="exact">${fmt(s.machines * k)}</span></td><td>${fmt(s.tiles * k)}</td></tr>`);
+    const imports = Object.entries(sup.imports).map(([n, r]) => `${display(n)} ${fmt(r * k)}/s`);
+    document.getElementById("plan-supply").innerHTML =
+      "<thead><tr><th>Stage</th><th>Machine</th><th>Machines</th><th>Exact</th><th>Tiles</th></tr></thead><tbody>" +
+      rows.join("") + "</tbody>" +
+      (imports.length ? `<tfoot><tr><td colspan="5">Not made here, brought in: ${imports.join(", ")}</td></tr></tfoot>` : "");
   }
 
   // Every flow that needs belting, per quality, with its total and the belts it takes.
