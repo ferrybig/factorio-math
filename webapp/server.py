@@ -68,9 +68,10 @@ templates.globals["icon"] = icon_markup
 # The four comparison bars on the ranking table. Every value is "per 1 legendary item/s",
 # so only the ratio between candidates matters -- see bar_rows().
 METRICS = [
-    dict(key="input", label="Resource efficiency", unit="normal input per legendary",
-         help="Normal-quality input consumed per legendary output. Ingredient loops count the "
-              "item itself; self loops count whole ingredient sets."),
+    dict(key="input", label="Resource efficiency", unit="raw items per legendary",
+         help="Raw items (ores, stone, coal...) behind every normal-quality input the loop consumes, "
+              "per legendary output: the item itself plus any other ingredients its recipe needs. "
+              "Fluids from the ground (water, oil) count as nothing."),
     dict(key="area", label="Area efficiency", unit="tiles per legendary/s",
          help="Rough floor space incl. beacons and the host planet's size penalty."),
     dict(key="power", label="Power efficiency", unit="MW per legendary/s",
@@ -82,7 +83,7 @@ METRICS = [
 
 def metric_values(row):
     pu = row["per_unit"]
-    return dict(input=row["ratio"], area=pu["size"] * row["size_penalty"],
+    return dict(input=row["raw_input"], area=pu["size"] * row["size_penalty"],
                 power=pu["power_w"] / 1e6, quality_modules=pu["quality_modules"])
 
 

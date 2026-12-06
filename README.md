@@ -148,10 +148,15 @@ everything that consumes it — railgun, fusion-reactor, etc — does not, so th
 wins by a wide margin there).
 
 For every candidate it also reports:
-- **ratio** — normal-quality input needed per legendary output. This is the one number
-  that's independent of recipe batch sizes, craft times, and machine choice (only built-in
-  productivity + quality module chance matter) — proven and cross-checked repeatedly
-  during this project's development.
+- **raw/leg** — raw items (ores, stone, coal... fluids from the ground count as nothing)
+  behind every normal-quality input the loop consumes, per legendary output. An extraction
+  loop pays for the target item *and* the other ingredients its recipe needs (a steam
+  engine's gears and pipes, not just its plates), and a self loop pays for its ingredient
+  sets, so loops of different shapes compare on one unit. Inputs are expanded through the
+  cheapest recipe that makes them (`make_raw_cost`); it is a resource count, not a
+  production plan, and weighs every raw item the same. The underlying loop `ratio` (normal
+  input per legendary output, independent of batch sizes and craft times) is still in each
+  row.
 - **mods@60/s** / **tiles@60/s** — real machine/module/space cost at a 60-items/s target
   output rate, accounting for actual craft times (so a slow recipe like artillery-shell
   correctly needs far more machines than a fast one like turbo-transport-belt, which a

@@ -350,6 +350,69 @@ def build_resource_index(raw):
     return res
 
 
+def make_raw_cost(recipes, resources=None):
+    """Function (name, is_fluid=False) -> how many raw items one `name` costs. Raw items are
+    what's mined (build_resource_index) or has no recipe at all, and count 1 each; fluids
+    without a recipe (water, crude oil, lava) and mined fluids count 0, since they're piped,
+    not belted. Anything else costs what its recipe's ingredients cost, per item made.
+    This is one resource-agnostic number so loops that eat different extra ingredients (a steam
+    engine's gears and pipes against an iron chest's plates) can be compared; it is not a
+    production plan. An item's own recipe (same name) is its source; if it has none, the cheapest
+    recipe in raw items that makes it. Recycling, barrels, asteroid crushing and side products
+    don't count. Productivity,
+    spoilage and quality aren't modelled."""
+    mined = set()
+    for r in (resources or {}).values():
+        mined |= r["produces"]
+    makers = {}
+    for r in recipes:
+        if (r["name"].endswith("-recycling") or r.get("category") in ("recycling", "crushing", "recycling-or-hand-crafting")
+                or "barrel" in r["name"] or r["name"].startswith(("parameter", "recipe-unknown")) or not r.get("results")):
+            continue
+        main = r["results"][0]   # side products (stone from molten-iron-from-lava) don't make a recipe "the" source
+        makers.setdefault(main["name"], []).append(r)
+    memo, visiting = {}, set()
+
+    def yield_of(recipe, name):
+        x = recipe["results"][0]
+        amount = x.get("amount")
+        if amount is None:
+            amount = (x.get("amount_min", 1) + x.get("amount_max", 1)) / 2
+        return max(amount * x.get("probability", 1.0), 1e-9)
+
+    def cost(name, is_fluid=False):
+        if name in memo:
+            return memo[name]
+        if name in mined:
+            return 0.0 if is_fluid else 1.0
+        if name not in makers:
+            return 0.0 if is_fluid else 1.0
+        if name in visiting:
+            return None   # a cycle (kovarex...): this branch isn't a source
+        visiting.add(name)
+        best = None
+        # the item's own recipe is the canonical source (iron plate = 1 ore, not lava via a
+        # foundry); items without one (molten iron, plastic...) take the cheapest alternative
+        options = [r for r in makers[name] if r["name"] == name] or makers[name]
+        for r in options:
+            total, ok = 0.0, True
+            for i in r.get("ingredients", []):
+                c = cost(i["name"], i.get("type") == "fluid")
+                if c is None:
+                    ok = False
+                    break
+                total += i["amount"] * c
+            if ok and (best is None or total / yield_of(r, name) < best):
+                best = total / yield_of(r, name)
+        visiting.discard(name)
+        if best is None:
+            return None
+        memo[name] = best
+        return best
+
+    return lambda name, is_fluid=False: cost(name, is_fluid) or 0.0
+
+
 def pick_machine(category, machines, exclude_recycling=True):
     cat = category or "crafting"
     candidates = [m for m in machines if cat in m["categories"] and (not exclude_recycling or "recycling" not in m["name"])]
@@ -906,13 +969,14 @@ Composite score (lower is better), weights are placeholders for you to tune:
 
     effective_size = size * host_size_penalty    (Aquilo 3x, Space Platform 1.2x, else 1x)
 
-    score = w_ratio       * (ratio / best_ratio)
+    score = w_ratio       * (raw_input / best_raw_input)
           + w_modules     * modules_needed
           + w_complexity  * complexity ** complexity_exponent
           + w_space       * effective_size
           + w_power       * power_MW
 
-ratio/modules_needed/size/power are computed per candidate+host at a 60-items/s target rate
+raw_input (raw items behind all normal-quality inputs per legendary item, see make_raw_cost)
+and modules_needed/size/power are computed per candidate+host at a 60-items/s target rate
 (see modules_for_target_rate / estimate_size). size is a planning estimate, not a real
 layout solver -- it assumes a fixed number of legendary beacons in range of every crafter
 in an all-productivity (0 quality module) craft stage (8, 10 around 5x5 buildings, 3 on
@@ -933,11 +997,15 @@ DEFAULT_OPTIONS = dict(
 )
 
 
-def analyze(item, recipes, machines, recycler, args, surfaces=None):
+def analyze(item, recipes, machines, recycler, args, surfaces=None, raw_cost=None):
     """Every viable loop for `item`, best score first (an empty list if there's none).
     args needs the DEFAULT_OPTIONS fields. Each row is a plain dict; row["per_unit"] holds
     machine/module/power/flow numbers per 1 legendary item/s. surfaces (build_surface_index)
-    restricts hosts to where each recipe's surface_conditions allow it; None = unrestricted."""
+    restricts hosts to where each recipe's surface_conditions allow it; None = unrestricted.
+    raw_cost (make_raw_cost) prices every normal-quality input in raw items, so loops that
+    need different extra ingredients rank on what they really consume (row["raw_input"], per
+    legendary item); without it only recipes with no mined-resource info are used."""
+    raw_cost = raw_cost or make_raw_cost(recipes)
     q_rec = recycler["slots"] * args.quality_effect
 
     raw_candidates = find_ingredient_candidates(item, recipes, surfaces)
@@ -960,10 +1028,12 @@ def analyze(item, recipes, machines, recycler, args, surfaces=None):
     if not results:
         return []
 
-    best_ratio = min(r["ratio"] for r in results)
+    for r in results:
+        r["raw_input"] = sum(i["rate"] * raw_cost(i["name"], i["type"] == "fluid") for i in r["per_unit"]["inputs"])
+    best_ratio = min(r["raw_input"] for r in results if r["raw_input"] > 0) if any(r["raw_input"] > 0 for r in results) else 1.0
     for r in results:
         r["effective_size"] = r["size"] * r["size_penalty"]
-        r["score"] = (args.w_ratio * (r["ratio"] / best_ratio)
+        r["score"] = (args.w_ratio * (r["raw_input"] / best_ratio)
                       + args.w_modules * r["modules_needed"]
                       + args.w_complexity * (r["complexity"] ** args.complexity_exponent)
                       + args.w_space * r["effective_size"]
@@ -976,14 +1046,14 @@ def analyze(item, recipes, machines, recycler, args, surfaces=None):
         tags = []
         if r is results[0]:
             tags.append("BEST SCORE")
-        if r["ratio"] == best_ratio:
+        if r["raw_input"] == best_ratio:
             tags.append("BEST RESOURCE")
         if r["modules_needed"] == min_modules:
             tags.append("FEWEST MODULES")
         if r["effective_size"] == min_size:
             tags.append("SMALLEST")
         r["tags"] = tags
-        r["vs_best"] = r["ratio"] / best_ratio
+        r["vs_best"] = r["raw_input"] / best_ratio
     return results
 
 
@@ -1001,13 +1071,14 @@ def main():
     recycler = next(m for m in machines if m["name"] == "recycler")
     q_rec = recycler["slots"] * args.quality_effect
 
-    results = analyze(args.item, recipes, machines, recycler, args, build_surface_index(raw))
+    results = analyze(args.item, recipes, machines, recycler, args, build_surface_index(raw),
+                      make_raw_cost(recipes, build_resource_index(raw)))
     if not results:
         print(f"No viable craft+recycle loop found for '{args.item}'.")
         sys.exit(0)
 
     print(f"Best routes to legendary '{args.item}' (recycler: {recycler['slots']} quality modules, q_rec={q_rec:.4f}):\n")
-    print(f"{'recipe':<22} {'mode':<10} {'machine':<18} {'Q/P':<8} {'ratio':>8} {'vs best':>8} "
+    print(f"{'recipe':<22} {'mode':<10} {'machine':<18} {'Q/P':<8} {'raw/leg':>9} {'vs best':>8} "
           f"{'mods@60/s':>9} {'tiles@60/s':>10} {'MW@60/s':>8} {'host':<16} {'pen':>4} {'imports':<18} {'score':>8}")
     for r in results:
         vs_best = f"{r['vs_best']*100:.0f}%"
@@ -1015,7 +1086,7 @@ def main():
         name_mode = f"{r['name']}" + (f" +{r['detour']}" if r.get("detour") else "")
         qp_str = f"{r['n_qual']}Q{r['n_prod']}P"
         print(f"{name_mode:<22} {r['mode']:<10} {r['machine']:<18} {qp_str:<8} "
-              f"{r['ratio']:>8.2f} {vs_best:>8} {r['modules_needed']:>9.1f} {r['effective_size']:>10.0f} "
+              f"{r['raw_input']:>9.1f} {vs_best:>8} {r['modules_needed']:>9.1f} {r['effective_size']:>10.0f} "
               f"{r['power_w']/1e6:>8.1f} {r['host']:<16} {r['size_penalty']:>4.1f} {imports:<18} {r['score']:>8.3f}"
               + (f"   [{', '.join(r['tags'])}]" if r["tags"] else ""))
 
