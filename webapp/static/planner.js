@@ -18,6 +18,8 @@
   const beaconsEl = document.getElementById("plan-beacons");
   const beqEl = document.getElementById("plan-beq");
   const beaconControls = document.getElementById("plan-beacon-controls");
+  const rankRateEl = document.getElementById("rank-rate");
+  const rankPerEl = document.getElementById("rank-per");
   const rowEls = [...document.querySelectorAll(".rank-row")];
   let pick = null;
 
@@ -63,13 +65,15 @@
   const params = new URLSearchParams(location.search);
   if (params.has("rate")) rateEl.value = params.get("rate");
   if (params.get("per") === "min") perEl.value = "min";
+  rankRateEl.value = rateEl.value;
+  rankPerEl.value = perEl.value;
   if (data.tierMultiplier[params.get("bq")]) bqEl.value = params.get("bq");
   if ([...beltEl.options].some((o) => o.value === params.get("belt"))) beltEl.value = params.get("belt");
   if (data.tierMultiplier[params.get("beq")]) beqEl.value = params.get("beq");
 
   function saveState() {
     const p = new URLSearchParams(location.search);
-    p.set("pick", pick);
+    if (pick !== null) p.set("pick", pick);
     p.set("rate", rateEl.value);
     p.set("per", perEl.value);
     p.set("bq", bqEl.value);
@@ -98,7 +102,37 @@
   // Enter in a field must not submit (no inline onsubmit: the site's CSP blocks inline handlers)
   document.getElementById("plan-controls").addEventListener("submit", (event) => event.preventDefault());
   rowEls.forEach((el, i) => el.addEventListener("click", () => select(i, true)));
-  [rateEl, perEl, bqEl, beltEl, beaconsEl, beqEl].forEach((el) => el.addEventListener("input", () => { render(); saveState(); }));
+  [rateEl, perEl, bqEl, beltEl, beaconsEl, beqEl].forEach((el) => el.addEventListener("input", () => {
+    rankRateEl.value = rateEl.value;
+    rankPerEl.value = perEl.value;
+    updateRanking();
+    render();
+    saveState();
+  }));
+  // the rate above the ranking is the planner's rate, kept in sync both ways
+  document.getElementById("rank-controls").addEventListener("submit", (event) => event.preventDefault());
+  [rankRateEl, rankPerEl].forEach((el) => el.addEventListener("input", () => {
+    rateEl.value = rankRateEl.value;
+    perEl.value = rankPerEl.value;
+    updateRanking();
+    render();
+    saveState();
+  }));
+
+  // The numbers under the ranking bars: each metric is per 1 legendary/s, so scale by the rate.
+  const ABS = {
+    input: (v) => `${fmt(v)} raw/s`,
+    area: (v) => `~${fmt(v)} tiles`,
+    power: (v) => fmtPower(v * 1e6).join(" "),
+    quality_modules: (v) => `${fmt(v)} modules`,
+  };
+  function updateRanking() {
+    const perSec = Math.max(0, parseFloat(rankRateEl.value) || 0) / (rankPerEl.value === "min" ? 60 : 1);
+    document.querySelectorAll(".metric[data-metric]").forEach((m) => {
+      const out = m.querySelector(".bar-abs");
+      if (out) out.textContent = ABS[m.dataset.metric](parseFloat(m.dataset.perUnit) * perSec);
+    });
+  }
 
   // ---------- rendering ----------
   function card(label, value, sub, icon = "") {
@@ -125,10 +159,14 @@
     const crafters = pu.craft_machines_base.map((x) => x / speed);
     const nCrafters = sum(crafters), nRecyclers = sum(pu.recycle_machines);
     const beaconsForPower = nCrafters * Math.min(m.beacons_for_power, n);
+    // detour crafters (quality modules only, no beacons) are a separate machine type
+    const nDetour = pu.detour ? sum(pu.detour_machines) : 0;
     return {
       n, crafters,
-      power: nCrafters * pu.crafter_base_w * consumption + nRecyclers * pu.recycler_w + beaconsForPower * beacon.power_w,
-      area: nCrafters * pu.craft_h * (pu.craft_v + beaconRows(pu.craft_h, n)) + nRecyclers * pu.recycler_tiles,
+      power: nCrafters * pu.crafter_base_w * consumption + nRecyclers * pu.recycler_w + beaconsForPower * beacon.power_w +
+        nDetour * (pu.detour_crafter_w || 0),
+      area: nCrafters * pu.craft_h * (pu.craft_v + beaconRows(pu.craft_h, n)) + nRecyclers * pu.recycler_tiles +
+        nDetour * (pu.detour_h || 0) * (pu.detour_v || 0),
     };
   }
 
@@ -147,22 +185,30 @@
     const model = machineModel(row, isFinite(nIn) ? nIn : pu.beacons_in_range, beq);
     const crafters = model.crafters.map((x) => x * k);
     const recyclers = pu.recycle_machines.map((x) => x * k);
+    const detour = pu.detour ? pu.detour_machines.map((x) => x * k) : null;   // detour crafters per tier
+    const nDetour = detour ? sum(detour.map(whole)) : 0;
     const totalCrafters = sum(crafters);
     const nCrafters = sum(crafters.map(whole));
     // recyclers pick their recipe from whatever is inserted, so they're one shared area:
     // round up once over all qualities, not per quality like the crafters
     const nRecyclers = whole(sum(recyclers));
-    const qualityModules = nCrafters * row.n_qual + nRecyclers * row.recycler_slots;
+    const qualityModules = nCrafters * row.n_qual + nRecyclers * row.recycler_slots +
+      (detour ? nDetour * pu.detour_n_qual : 0);
     const [power, powerUnit] = fmtPower(model.power * k);
     const kindName = { extract: "extraction loop", self: "self loop", decay: "recycle-only loop" }[pu.kind];
     const slots = data.model.beacons.slots;
 
     document.getElementById("plan-title").innerHTML =
-      `Build plan: <span class="q-legendary">${display(row.name)}</span> ${kindName}`;
+      `Build plan: <span class="q-legendary">${display(row.name)}</span> ${kindName}` +
+      (detour ? ` with a <span class="q-legendary">${display(pu.detour)}</span> detour` : "");
 
     const noCraft = pu.recycle_only;   // recyclers only, no crafter stage
     let cards = noCraft ? "" :
       card("Crafting machines", fmt(nCrafters), `${display(row.machine)} · exact ${fmt(totalCrafters)}`, iconHtml(row.machine, 24, bq));
+    if (detour) {
+      cards += card(`${display(pu.detour)} crafters`, fmt(nDetour),
+        `${display(pu.detour_machine)} · exact ${fmt(sum(detour))} · ${pu.detour_n_qual} per crafter`, iconHtml(pu.detour_machine, 24, bq));
+    }
     cards += card("Recyclers", fmt(nRecyclers), `one shared area · exact ${fmt(sum(recyclers))}`, iconHtml("recycler", 24, bq));
     cards += card("Quality modules", fmt(qualityModules),
       noCraft ? `${row.recycler_slots} per recycler` : `${row.n_qual} per crafter, ${row.recycler_slots} per recycler`,
@@ -181,9 +227,9 @@
     document.getElementById("plan-summary").innerHTML = cards;
 
     renderBelts(row, pu, perSec, flow, unit);
-    renderTable(row, pu, crafters, recyclers, flow, unit);
+    renderTable(row, pu, crafters, recyclers, detour, flow, unit);
     if (pu.kind === "decay") renderDecayFlow(row, pu, crafters, recyclers, flow, unit);
-    else renderFlow(row, pu, crafters, recyclers, model.n, flow, unit);
+    else renderFlow(row, pu, crafters, recyclers, detour, model.n, flow, unit);
 
     document.getElementById("plan-note").textContent = noCraft ?
       `Recyclers only: ${display(row.name)} has no recipe of its own, so normal ${display(row.name)} goes ` +
@@ -191,6 +237,9 @@
       `legendary is recycled again. Recyclers round up once, as one shared area. ` +
       `${bq} buildings run ${data.tierMultiplier[bq]}× faster than normal ones. ` +
       `Power and area are estimates; input and output rates are exact for this model.` :
+      (detour ? `Detour: everything ${display(row.name)} crafted below legendary goes through ${display(pu.detour)} ` +
+        `(1:1, ${pu.detour_n_qual} quality modules, one more quality roll without any loss) before it is recycled, ` +
+        `and recycling it returns the same ingredients as recycling ${display(row.name)}. ` : "") +
       `Crafter counts round up per quality tier (each tier is its own production line); recyclers ` +
       `round up once, as one shared area whose mixed output is sorted afterwards. ` +
       `Crafters: ${display(row.machine)} with ${row.n_qual} quality${row.n_prod ? ` + ${row.n_prod} productivity` : ""} modules` +
@@ -215,7 +264,10 @@
     // crafters -> recyclers (a self/decay loop keeps its legendary items instead)
     const toRecyclers = tiers.map((_, t) => (kind !== "extract" && t === top ? 0 : colSum(pu.craft_edges, t)));
     const bq = bqEl.value;
-    if (!pu.recycle_only) lines.push([`${iconHtml(row.machine, 16, bq)}${display(row.machine)}s → recyclers`, toRecyclers]);
+    if (pu.detour) {
+      lines.push([`${iconHtml(row.machine, 16, bq)}${display(row.machine)}s → ${display(pu.detour)} crafters`, toRecyclers]);
+      lines.push([`${iconHtml(pu.detour_machine, 16, bq)}${display(pu.detour)} crafters → recyclers`, pu.detour_items]);
+    } else if (!pu.recycle_only) lines.push([`${iconHtml(row.machine, 16, bq)}${display(row.machine)}s → recyclers`, toRecyclers]);
     if (kind === "decay") {
       const loop = tiers.map((_, t) => (t === top ? 0 : colSum(pu.recycle_edges, t)));
       lines.push([`${iconHtml("recycler", 16, bq)}Recyclers → recyclers (loop)`, loop]);
@@ -247,23 +299,26 @@
     document.getElementById("plan-belts").innerHTML = html + "</tbody>";
   }
 
-  function renderTable(row, pu, crafters, recyclers, flow, unit) {
+  function renderTable(row, pu, crafters, recyclers, detour, flow, unit) {
     const exact = (x) => (x > 0 ? `<span class="exact">${fmt(x)}</span>` : "");
     const back = pu.kind === "decay" ? "Items back" : "Sets back";
     const craft = !pu.recycle_only;   // a recyclers-only loop has no crafter columns
     let html = `<thead><tr><th>Quality</th>` +
       (craft ? `<th>${display(row.machine)}s</th><th>Crafts${unit}</th><th>Items made${unit}</th>` : `<th>Fed in${unit}</th>`) +
+      (detour ? `<th>${display(pu.detour)} crafters</th><th>${display(pu.detour)} made${unit}</th>` : "") +
       `<th>Recycler share</th><th>Recycled${unit}</th><th>${back}${unit}</th></tr></thead><tbody>`;
     data.tiers.forEach((t, i) => {
       html += `<tr><td class="q-${t}">${iconHtml(`quality-${t}`, 16)} ${display(t)}</td>` +
         (craft ? `<td>${whole(crafters[i])}${exact(crafters[i])}</td><td>${fmt(pu.crafts[i] * flow)}</td>` : "") +
         `<td>${fmt(pu.items[i] * flow)}</td>` +
+        (detour ? `<td>${whole(detour[i])}${exact(detour[i])}</td><td>${fmt(pu.detour_items[i] * flow)}</td>` : "") +
         `<td>${fmt(recyclers[i])}</td>` +
         `<td>${fmt(pu.recycled[i] * flow)}</td><td>${fmt(pu.returned[i] * flow)}</td></tr>`;
     });
     html += `</tbody><tfoot><tr><td>Total</td>` +
       (craft ? `<td>${sum(crafters.map(whole))}</td><td>${fmt(sum(pu.crafts) * flow)}</td>` : "") +
       `<td>${fmt(sum(pu.items) * flow)}</td>` +
+      (detour ? `<td>${sum(detour.map(whole))}</td><td>${fmt(sum(pu.detour_items) * flow)}</td>` : "") +
       `<td>${whole(sum(recyclers))}${exact(sum(recyclers))}</td><td>${fmt(sum(pu.recycled) * flow)}</td>` +
       `<td>${fmt(sum(pu.returned) * flow)}</td></tr></tfoot>`;
     document.getElementById("plan-tiers").innerHTML = html;
@@ -382,7 +437,7 @@
     svg.append(g);
   }
 
-  function renderFlow(row, pu, crafters, recyclers, beaconsInRange, flow, unit) {
+  function renderFlow(row, pu, crafters, recyclers, detour, beaconsInRange, flow, unit) {
     const svg = document.getElementById("plan-flow");
     svg.replaceChildren();
     const tiers = data.tiers, top = tiers.length - 1;
@@ -392,6 +447,10 @@
     const machine = display(row.machine);
 
     svg.append(arrowDefs());
+    // a detour loop's recycler -> crafter lines cross the detour row: draw them behind its boxes
+    const back = el("g", {});
+    svg.append(back);
+    const loopLayer = detour ? back : svg;
 
     // inputs, entering the normal crafters from the left
     const inLines = pu.inputs.map((inp) => ({
@@ -402,7 +461,8 @@
     const hasBeacons = beaconsInRange > 0;
     const beaconY = 8 + inH + 26, beaconH = 32;
     const craftY = hasBeacons ? beaconY + beaconH + 34 : 8 + inH + 34;
-    const recY = craftY + boxH + 180;
+    const detY = craftY + boxH + 90;   // detour crafters (only when pu.detour)
+    const recY = detour ? detY + boxH + 130 : craftY + boxH + 180;
     const bottom = recY + boxH + 20;
     edge(svg, `M${x0 - 16},${8 + inH} V${craftY + boxH / 2} H${colX(0) - 2}`, "#cfcfcf", 2, "Normal-quality inputs");
 
@@ -413,7 +473,12 @@
       const x = colX(i);
       machineBox(svg, x, craftY, colW, boxH, t, row.machine, craftModules, whole(crafters[i]), crafters[i],
         `${fmt(pu.crafts[i] * flow)} crafts${unit}`, crafters[i] < 1e-9);
-      if (!(kind === "self" && i === top)) {   // a self loop keeps its legendary items
+      if (detour) {
+        machineBox(svg, x, detY, colW, boxH, t, pu.detour_machine,
+          [["quality-module-3", pu.detour_n_qual], ["productivity-module-3", pu.detour_n_prod]],
+          whole(detour[i]), detour[i], `${fmt(pu.detour_items_in[i] * flow)} items${unit} in`, detour[i] < 1e-9);
+      }
+      if (detour || !(kind === "self" && i === top)) {   // a self loop keeps its legendary items (a detour loop recycles legendary hazard concrete)
         machineBox(svg, x, recY, colW, boxH, t, "recycler", recModules, whole(recyclers[i]), recyclers[i],
           `${fmt(pu.recycled[i] * flow)} items${unit} in`, recyclers[i] < 1e-9);
       }
@@ -436,7 +501,7 @@
     const outPort = (s) => outY + 12 + s * ((outH - 24) / top);
 
     // quality-roll edges: width ~ sqrt(flow share), colour = quality of what flows
-    const all = [...pu.craft_edges.flat(), ...pu.recycle_edges.flat()];
+    const all = [...pu.craft_edges.flat(), ...pu.recycle_edges.flat(), ...(detour ? pu.detour_edges.flat() : [])];
     const maxFlow = Math.max(...all, 1e-12);
     const width = (v) => 1 + 5 * Math.sqrt(v / maxFlow);
     const outPortX = (x, t) => x + 10 + t * 11;              // bottom/left ports, by target tier
@@ -449,10 +514,22 @@
       const sx = outPortX(colX(s), t), sy = craftY + boxH;
       if (kind === "self" && t === top) {
         edge(svg, hCurve(sx, sy, outX - 2, outPort(s), 50), color, width(v), `${tip} (kept)`);
+      } else if (detour) {
+        edge(svg, vCurve(sx, sy, outPortX(colX(t), s), detY - 2), color, width(v), `${tip} (into ${display(pu.detour)} crafters)`);
       } else {
         edge(svg, vCurve(sx, sy, outPortX(colX(t), s), recY - 2), color, width(v), tip);
       }
     }));
+
+    if (detour) {
+      pu.detour_edges.forEach((targets, s) => targets.forEach((v, t) => {
+        if (v < maxFlow * 1e-6) return;
+        const tip = `${display(tiers[s])} ${display(pu.detour)} crafters → ${tiers[t]} ${display(pu.detour)}: ${fmt(v * flow)}${unit}`;
+        edge(svg, vCurve(outPortX(colX(s), t), detY + boxH, outPortX(colX(t), s), recY - 2), TIER_COLORS[tiers[t]], width(v), tip);
+      }));
+      text(svg, colX(0), detY - 8, `${display(pu.detour)} crafters: 1:1, one more quality roll, no loss`,
+        { fill: "#cfcfcf", "font-size": 11, stroke: "#1b1b1b", "stroke-width": 4, "paint-order": "stroke" });
+    }
 
     pu.recycle_edges.forEach((targets, s) => targets.forEach((v, t) => {
       if (v < maxFlow * 1e-6) return;
@@ -462,7 +539,7 @@
       if (t === top && kind === "extract") {
         edge(svg, hCurve(inPortX(x, t), recY, outX - 2, outPort(s), -50), color, width(v), `${tip} (output)`);
       } else {
-        edge(svg, vCurve(inPortX(x, t), recY, inPortX(colX(t), s), craftY + boxH + 2), color, width(v), tip);
+        edge(loopLayer, vCurve(inPortX(x, t), recY, inPortX(colX(t), s), craftY + boxH + 2), color, width(v), tip);
       }
     }));
 
@@ -574,6 +651,7 @@
   }
 
   // ---------- initial selection ----------
+  updateRanking();
   const fromUrl = parseInt(params.get("pick"), 10);
   const beaconsFromUrl = params.has("beacons") ? params.get("beacons") : null;
   if (params.has("pick") && data.rows[fromUrl]) select(fromUrl, false, false, beaconsFromUrl);

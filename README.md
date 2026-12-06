@@ -35,6 +35,20 @@ the dumps are refreshed.
 - **`data-raw-dump.json`** — the full raw game data dump (machines, modules, beacons,
   resources, technologies, etc). Large (~27MB).
 
+## Refreshing the dumps
+
+Run the game binary of the install you play (Steam: `~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Factorio`)
+from its own folder, with Space Age enabled in `mod-list.json`:
+
+```
+./bin/x64/factorio --dump-data        # writes <write-data>/script-output/data-raw-dump.json (~/.factorio/ for Steam)
+cp ~/.factorio/script-output/data-raw-dump.json data-raw-dump.json
+python3 -c "import json; json.dump(list(json.load(open('data-raw-dump.json'))['recipe'].values()), open('recipes_list.json','w'), indent=2)"
+```
+
+It works while the game is running. `recipes_list.json` is just `data-raw-dump.json["recipe"]` as a
+list. The web cache invalidates itself when the dumps change.
+
 ## Web UI
 
 ```
@@ -46,8 +60,8 @@ python3 -m webapp                 # http://127.0.0.1:8000/  (--host / --port to 
 for input, area, power and quality modules, all per legendary item so the bars compare
 loops directly. Other settings live in the path, `/<item>/<modules>-<research>/` (e.g.
 `/tungsten-plate/epic-none/`): module quality is one of the five tiers, productivity
-research is `late` (the default: enough research that every capped recipe reaches the +300%
-cap) or `none`. Pick a loop and enter a target rate to get building counts, a flowchart, and
+research is `late` (the default: level 20 of the productivity researches, +200% on every
+capped recipe; the +300% cap would need level 30, which costs ~57x more) or `none`. Pick a loop and enter a target rate to get building counts, a flowchart, and
 a belt-load table: every flow (inputs, crafters → recyclers, recycler output per ingredient
 and mixed, total recycler input, outputs) split by quality, with how many belts of the
 chosen type (speeds and max stack size from the dump) it needs. Crafters are counted per
@@ -93,7 +107,7 @@ power, quality modules), so they're never the right choice.
 python3 quality_tool.py tungsten-plate
 python3 quality_tool.py quantum-processor
 python3 quality_tool.py holmium-plate --prod-effect 0.10   # model non-legendary productivity modules
-python3 quality_tool.py <item> --research 300 --scrap-research 300
+python3 quality_tool.py <item> --research 200 --scrap-research 200
 ```
 
 Key CLI flags (all have in-code docstrings/comments explaining the reasoning):
@@ -101,7 +115,7 @@ Key CLI flags (all have in-code docstrings/comments explaining the reasoning):
   (6.25% quality, 25% productivity).
 - `--research` / `--scrap-research` — late-game infinite-research productivity bonus for
   recipes that have one (processing-unit, plastic-bar, low-density-structure, rocket-fuel,
-  steel-plate, rocket-part are capped at +300% combined with modules; scrap-recycling is
+  steel-plate, rocket-part get this bonus on top of their modules, capped at +300% combined; scrap-recycling is
   not capped).
 - `--w-ratio` / `--w-modules` / `--w-complexity` / `--w-space` / `--w-power` — composite
   score weights; see the printed `SCORE_HELP` block for the formula. These are
@@ -117,6 +131,13 @@ different questions:
   recycling the item returns its own ingredients (not itself, which would be a dead-end
   single-roll decay loop — checked automatically from the data). The item itself is the
   thing you want to keep, so once it reaches legendary it's *not* recycled further.
+- **"self" loop with a detour** — some items have a second recipe that takes the item as its
+  *only* ingredient, makes the same count back 1:1, and recycles into exactly what the item
+  itself recycles into: hazard concrete (concrete → hazard concrete). Putting it between the
+  crafter and the recycler adds one more quality roll without the recycler's 75% loss, so
+  everything below legendary goes through the detour crafters (quality modules only) before
+  being recycled; legendary items come straight out of the first crafter and are kept.
+  Found generically by `find_detour` (concrete 15.2 → 6.2 crafts per legendary item).
 - **"ingredient" loop** — find a recipe that consumes the item directly (e.g.
   turbo-underground-belt consumes tungsten-plate), and recycle *that*, even at legendary
   tier, specifically to extract the legendary ingredient back out.
@@ -127,10 +148,15 @@ everything that consumes it — railgun, fusion-reactor, etc — does not, so th
 wins by a wide margin there).
 
 For every candidate it also reports:
-- **ratio** — normal-quality input needed per legendary output. This is the one number
-  that's independent of recipe batch sizes, craft times, and machine choice (only built-in
-  productivity + quality module chance matter) — proven and cross-checked repeatedly
-  during this project's development.
+- **raw/leg** — raw items (ores, stone, coal... fluids from the ground count as nothing)
+  behind every normal-quality input the loop consumes, per legendary output. An extraction
+  loop pays for the target item *and* the other ingredients its recipe needs (a steam
+  engine's gears and pipes, not just its plates), and a self loop pays for its ingredient
+  sets, so loops of different shapes compare on one unit. Inputs are expanded through the
+  cheapest recipe that makes them (`make_raw_cost`); it is a resource count, not a
+  production plan, and weighs every raw item the same. The underlying loop `ratio` (normal
+  input per legendary output, independent of batch sizes and craft times) is still in each
+  row.
 - **mods@60/s** / **tiles@60/s** — real machine/module/space cost at a 60-items/s target
   output rate, accounting for actual craft times (so a slow recipe like artillery-shell
   correctly needs far more machines than a fast one like turbo-transport-belt, which a

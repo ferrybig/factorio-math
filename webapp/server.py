@@ -56,6 +56,7 @@ def icon_subset(rows, item):
     names.update("quality-" + t for t in svc.TIERS)
     for r in rows:
         names.update([r["name"], r["machine"]])
+        names.update(n for n in (r.get("detour"), r["per_unit"].get("detour_machine")) if n)
         names.update(x["name"] for x in r["per_unit"]["inputs"] + r["per_unit"]["outputs"])
     found = {n: ICON_SHEET["icons"][n] for n in names if n in ICON_SHEET["icons"]}
     return dict(url=ICON_SHEET["url"], cell=ICON_SHEET["cell"], width=ICON_SHEET["width"],
@@ -67,9 +68,10 @@ templates.globals["icon"] = icon_markup
 # The four comparison bars on the ranking table. Every value is "per 1 legendary item/s",
 # so only the ratio between candidates matters -- see bar_rows().
 METRICS = [
-    dict(key="input", label="Resource efficiency", unit="normal input per legendary",
-         help="Normal-quality input consumed per legendary output. Ingredient loops count the "
-              "item itself; self loops count whole ingredient sets."),
+    dict(key="input", label="Resource efficiency", unit="raw items per legendary",
+         help="Raw items (ores, stone, coal...) behind every normal-quality input the loop consumes, "
+              "per legendary output: the item itself plus any other ingredients its recipe needs. "
+              "Fluids from the ground (water, oil) count as nothing."),
     dict(key="area", label="Area efficiency", unit="tiles per legendary/s",
          help="Rough floor space incl. beacons and the host planet's size penalty."),
     dict(key="power", label="Power efficiency", unit="MW per legendary/s",
@@ -81,7 +83,7 @@ METRICS = [
 
 def metric_values(row):
     pu = row["per_unit"]
-    return dict(input=row["ratio"], area=pu["size"] * row["size_penalty"],
+    return dict(input=row["raw_input"], area=pu["size"] * row["size_penalty"],
                 power=pu["power_w"] / 1e6, quality_modules=pu["quality_modules"])
 
 
@@ -97,6 +99,49 @@ def bar_rows(rows):
             x = v[m["key"]]
             factor = x / lo if x > 0 else 1.0
             out[i][m["key"]] = dict(value=x, factor=factor, fill=1.0 / factor)
+    return out
+
+
+METRIC_NOUN = dict(input="resources", area="area", power="power", quality_modules="quality modules")
+
+
+def _factor(x):
+    return f"{x:.0f}" if x >= 10 else f"{x:.1f}"
+
+
+def _joined(words):
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def tradeoffs(rows, dominated):
+    """Per row: one plain sentence on how it differs from loop #1, for loops that aren't beaten
+    by another (they win some bar and lose others -- the reason to still look at them), else
+    None. Metrics with the same factor are merged: 'needs 4.9x the resources, but 13x less
+    area, power and quality modules'."""
+    values = [metric_values(r) for r in rows]
+    out = [None]
+    for i in range(1, len(rows)):
+        if dominated[i] is not None:
+            out.append(None)
+            continue
+        worse, better = {}, {}
+        for m in METRICS:
+            a, b = values[i][m["key"]], values[0][m["key"]]
+            if a <= 0 or b <= 0:
+                continue
+            f = a / b
+            if f > 1.05:
+                worse.setdefault(_factor(f), []).append(METRIC_NOUN[m["key"]])
+            elif f < 0.95:
+                better.setdefault(_factor(1 / f), []).append(METRIC_NOUN[m["key"]])
+        parts = [f"needs {f}× the {_joined(w)}" for f, w in worse.items()]
+        good = [f"{f}× less {_joined(w)}" for f, w in better.items()]
+        if not parts and not good:
+            out.append(None)
+        elif parts and good:
+            out.append(f"vs #1: {_joined(parts)}, but {_joined(good)}")
+        else:
+            out.append("vs #1: " + _joined(parts or good))
     return out
 
 
@@ -160,8 +205,9 @@ def item_context(service, item, options):
                  speed_module_consumption=svc.qt.SPEED_MODULE_CONSUMPTION,
                  min_speed=svc.qt.MIN_SPEED, min_consumption=svc.qt.MIN_CONSUMPTION,
                  beacons_for_power=svc.qt.BEACONS_PER_CRAFTER_FOR_POWER)
+    dominated = dominated_by(rows)
     return dict(item=item, options=options, rows=rows, model=model,
-                bars=bar_rows(rows), dominated=dominated_by(rows), metrics=METRICS,
+                bars=bar_rows(rows), dominated=dominated, tradeoffs=tradeoffs(rows, dominated), metrics=METRICS,
                 tiers=svc.TIERS, tier_multiplier=svc.TIER_MULTIPLIER, belts=service.belts(),
                 research_levels=svc.RESEARCH_LEVELS, default_options=svc.DEFAULT_OPTIONS,
                 icon_data=icon_subset(rows, item))
