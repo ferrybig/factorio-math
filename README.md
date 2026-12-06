@@ -162,7 +162,16 @@ For every candidate it also reports:
   modules, no beacons, the same recipe pick as `raw/leg`), adding their tiles and power to
   the row. Without it only the loop itself (crafters, recyclers, beacons) is counted, so an
   extraction loop looks cheaper than it is: it still has to make the normal target item.
-  Each row's `supply` field lists the machines per stage.
+  Each row's `supply` field lists the machines per stage. The chain follows the row's surface:
+  recipes the surface forbids are out, only what its planet mines or pumps (resources, tile
+  fluids: water, lava, heavy oil, ammoniacal solution; Gleba's bacteria and what they spoil
+  into) is there, and the recipe with the fewest imports wins, then the item's own recipe, then
+  the fewest raw items. So plastic is `plastic-bar` in a cryogenic plant on Nauvis, Vulcanus
+  (coal liquefaction), Fulgora and Aquilo (coal brought in), and `bioplastic` in a biochamber on
+  Gleba; iron plates on Vulcanus come from casting lava. Barrelable fluids can be imported,
+  molten metal and ammonia cannot. A row that can be built anywhere (and the Space Platform,
+  which mines and pumps nothing) gets its inputs from Nauvis when everything is there, else from
+  the planet with the fewest imports.
 - **Mixed routes** (`network.py`) — instead of one fixed loop shape the LP takes any set of
   recipes (`python3 network.py iron-plate pipe casting-pipe-to-ground`) and finds the cheapest
   mix in raw items for 1 legendary item/s: every recipe in every module split at every quality

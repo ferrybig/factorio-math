@@ -460,6 +460,7 @@
     const sup = row.supply;
     head.hidden = wrap.hidden = !sup;
     if (!sup) return;
+    head.innerHTML = `Making the inputs <span>normal quality${sup.host ? `, on ${display(sup.host)}` : ""}</span>`;
     const rows = sup.stages.map((s) => `<tr><th>${iconHtml(s.name, 20)} ${display(s.name)}${s.kind === "mining" ? " (mined)" : ""}</th>` +
       `<td>${iconHtml(s.machine, 20, bq)} ${display(s.machine)}</td><td>${fmt(whole(s.machines * k))}</td>` +
       `<td><span class="exact">${fmt(s.machines * k)}</span></td><td>${fmt(s.tiles * k)}</td></tr>`);
@@ -467,7 +468,7 @@
     document.getElementById("plan-supply").innerHTML =
       "<thead><tr><th>Stage</th><th>Machine</th><th>Machines</th><th>Exact</th><th>Tiles</th></tr></thead><tbody>" +
       rows.join("") + "</tbody>" +
-      (imports.length ? `<tfoot><tr><td colspan="5">Not made here, brought in: ${imports.join(", ")}</td></tr></tfoot>` : "");
+      (imports.length ? `<tfoot><tr><td colspan="5">Brought in from other surfaces: ${imports.join(", ")}</td></tr></tfoot>` : "");
   }
 
   // Every flow that needs belting, per quality, with its total and the belts it takes.

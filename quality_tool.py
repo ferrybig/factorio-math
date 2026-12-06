@@ -354,6 +354,19 @@ def build_resource_index(raw):
     return res
 
 
+def producer_recipes(recipes):
+    """item or fluid name -> the recipes that make it as their main result. Recycling, barrels,
+    asteroid crushing, parameters and recipes without results are left out."""
+    makers = {}
+    for r in recipes:
+        if (r["name"].endswith("-recycling") or r.get("category") in ("recycling", "crushing", "recycling-or-hand-crafting")
+                or "barrel" in r["name"] or r["name"].startswith(("parameter", "recipe-unknown")) or not r.get("results")):
+            continue
+        main = r["results"][0]   # side products (stone from molten-iron-from-lava) don't make a recipe "the" source
+        makers.setdefault(main["name"], []).append(r)
+    return makers
+
+
 def make_raw_cost(recipes, resources=None):
     """Function (name, is_fluid=False) -> how many raw items one `name` costs. Raw items are
     what's mined (build_resource_index) or has no recipe at all, and count 1 each; fluids
@@ -368,13 +381,7 @@ def make_raw_cost(recipes, resources=None):
     mined = set()
     for r in (resources or {}).values():
         mined |= r["produces"]
-    makers = {}
-    for r in recipes:
-        if (r["name"].endswith("-recycling") or r.get("category") in ("recycling", "crushing", "recycling-or-hand-crafting")
-                or "barrel" in r["name"] or r["name"].startswith(("parameter", "recipe-unknown")) or not r.get("results")):
-            continue
-        main = r["results"][0]   # side products (stone from molten-iron-from-lava) don't make a recipe "the" source
-        makers.setdefault(main["name"], []).append(r)
+    makers = producer_recipes(recipes)
     memo, visiting, source = {}, set(), {}
 
     def yield_of(recipe, name):
@@ -1063,7 +1070,9 @@ def analyze(item, recipes, machines, recycler, args, surfaces=None, raw_cost=Non
                 i["raw"] = i["rate"] * raw_cost(i["name"], i["type"] == "fluid")   # raw items this input stands for
             r["raw_input"] = sum(i["raw"] for i in r["per_unit"]["inputs"])
         if supply is not None:
-            r["supply"] = supply.scale([i for i in r["per_unit"]["inputs"] if i["type"] == "item"])
+            r["supply"] = supply.scale([i for i in r["per_unit"]["inputs"] if i["type"] == "item"], r["host"])
+            # the row's size is multiplied by its own host penalty later; the inputs' host may differ
+            r["supply"]["size"] *= r["supply"]["penalty"] / r["size_penalty"]
             if include_supply:
                 r["size"] += r["supply"]["size"] * SCORE_RATE
                 r["power_w"] += r["supply"]["power_w"] * SCORE_RATE
@@ -1136,7 +1145,7 @@ def main():
     import supply as supply_mod
     raw_cost = make_raw_cost(recipes, build_resource_index(raw))
     results = analyze(args.item, recipes, machines, recycler, args, build_surface_index(raw), raw_cost,
-                      supply_mod.make_supply(recipes, raw, machines, raw_cost), args.intermediates)
+                      supply_mod.make_supply(recipes, raw, machines, raw_cost, build_surface_index(raw)), args.intermediates)
     if not results:
         print(f"No viable craft+recycle loop found for '{args.item}'.")
         sys.exit(0)

@@ -2,7 +2,9 @@
 resources into an item, so a loop's cost includes the intermediates it eats (plates,
 circuits...) and not only the final recipe.
 
-Every item is made the way quality_tool.make_raw_cost prices it (same recipe pick), at 100% crafting
+Without a host every item is made the way quality_tool.make_raw_cost prices it (same recipe
+pick). With a host (a surface name) the pick follows what that surface offers, see host_sources.
+Machines run at 100% crafting
 speed of the best machine for the recipe, no modules and no beacons: the point is a comparable
 estimate of how much factory an input needs, not a tuned build. Mined items come from drills
 (big mining drill if the resource needs it, else electric), fluids without a recipe are free
@@ -24,13 +26,139 @@ def build_drill_index(raw):
     return drills
 
 
-def make_supply(recipes, raw, machines=None, raw_cost=None):
-    """Function plan(name) -> dict for 1 item/s of `name` (normal quality):
+PLANETS = ("Nauvis", "Vulcanus", "Gleba", "Fulgora", "Aquilo")
+# fluids with a barrel recipe (see quality_tool.HOST_FLUID_SIGNATURES): the only ones that can be shipped
+BARRELABLE = {"water", "sulfuric-acid", "crude-oil", "heavy-oil", "light-oil", "petroleum-gas", "lubricant",
+              "fluoroketone-cold", "fluoroketone-hot"}
+BARREL = 50.0             # fluid units in a barrel: how much counts as one imported item
+IMPORT_PENALTY = 1000.0   # raw items an import "costs" when choosing a recipe: only to rank sources
+
+
+def host_availability(raw, resources):
+    """Surface name -> names (items and fluids) that are simply there: what its planet's resource
+    entities mine or pump, and the fluid its tiles hold (water, lava, heavy oil, ammoniacal
+    solution). The Space Platform has none (asteroids are not modelled)."""
+    tile_fluid = {n: e.get("fluid") for n, e in raw.get("tile", {}).items() if e.get("fluid")}
+    out = {}
+    for pname, p in raw.get("planet", {}).items():
+        auto = (p.get("map_gen_settings") or {}).get("autoplace_settings") or {}
+        have = set()
+        for ent in (auto.get("entity", {}).get("settings") or {}):
+            if ent in resources:
+                have |= resources[ent]["produces"]
+            else:   # rocks and ruins hold a finite pile (not a supply); the exception is Gleba's
+                # stromatolites, whose bacteria are what iron and copper ore are cultured from
+                m = (raw.get("simple-entity", {}).get(ent) or {}).get("minable") or {}
+                have |= {x["name"] for x in (m.get("results") or []) if x.get("name", "").endswith("-bacteria")}
+        for t in (auto.get("tile", {}).get("settings") or {}):
+            if t in tile_fluid:
+                have.add(tile_fluid[t])
+        # what a mined item spoils into is there too: Gleba's bacteria turn into iron and copper ore
+        have |= {raw["item"][n]["spoil_result"] for n in have if raw.get("item", {}).get(n, {}).get("spoil_result")}
+        out[qt.SURFACE_NAMES.get(pname, pname.capitalize())] = have
+    out["Space Platform"] = set()
+    return out
+
+
+def _planet_entities(raw):
+    """Surface name -> names of the resource entities that spawn on that planet."""
+    out = {}
+    for pname, p in raw.get("planet", {}).items():
+        auto = (p.get("map_gen_settings") or {}).get("autoplace_settings") or {}
+        out[qt.SURFACE_NAMES.get(pname, pname.capitalize())] = set(auto.get("entity", {}).get("settings") or {})
+    return out
+
+
+def make_host_sources(recipes, raw, resources, surfaces):
+    """Function source(host, name, is_fluid) -> ('avail', None) | ('recipe', recipe) | ('import', None):
+    where `name` comes from on that surface. Items and fluids the surface mines or pumps are
+    'avail'; otherwise the recipe that makes it with the fewest imports, then the item's own
+    recipe, then the fewest raw items (so plastic is plastic-bar in a cryogenic plant where there
+    is oil, and bioplastic in a biochamber on Gleba, where there is none); recipes the surface's
+    conditions forbid are out. Nothing makes it here: an item mined on another planet, or a
+    fluid pumped on another planet, is an import (barrels, trains, platforms), while items and
+    fluids nothing in the game provides (steam, a seed) are free."""
+    avail = host_availability(raw, resources)
+    anywhere = set().union(*avail.values())
+    makers = qt.producer_recipes(recipes)
+    allowed = {}   # recipe name -> surfaces
+
+    def ok(r, host):
+        if r["name"] not in allowed:
+            allowed[r["name"]] = None if surfaces is None else set(qt.allowed_surfaces(r, surfaces))
+        return allowed[r["name"]] is None or host in allowed[r["name"]]
+
+    local_to = {}
+    for sig, planet in qt.IMPORT_ITEM_SIGNATURES.items():
+        local_to[sig] = planet
+    memo = {}
+
+    def pick(host, name, is_fluid, visiting=()):
+        key = (host, name, is_fluid)
+        if key in memo:
+            return memo[key]
+        if name in avail.get(host, ()):
+            res = (0, 0.0 if is_fluid else 1.0, "avail", None)
+        else:
+            options = [r for r in makers.get(name, []) if ok(r, host)] if name not in visiting else []
+            scored = []
+            for r in options:
+                imports, raw_cost, feasible = 0, 0.0, True
+                for i in r.get("ingredients", []):
+                    sub = pick(host, i["name"], i.get("type") == "fluid", visiting + (name,))
+                    if sub is None:
+                        feasible = False
+                        break
+                    # imported amounts, fluids in barrels of 50: two imports are worse than one
+                    imports += sub[0] * i["amount"] / (BARREL if i.get("type") == "fluid" else 1.0)
+                    raw_cost += i["amount"] * sub[1]
+                if feasible:
+                    main = r["results"][0]
+                    amount = main.get("amount")
+                    if amount is None:
+                        amount = (main.get("amount_min", 1) + main.get("amount_max", 1)) / 2
+                    made = max(amount * main.get("probability", 1.0), 1e-9)
+                    scored.append((imports / made, r["name"] != name, raw_cost / made, r))
+            can_import = name in BARRELABLE if is_fluid else True
+            if name in anywhere and can_import:   # mined or pumped on another planet: bringing it in is an option too
+                scored.append((1.0, True, IMPORT_PENALTY, None))
+            if scored:
+                best = min(scored, key=lambda t: t[:3])
+                res = (best[0], best[2], "recipe" if best[3] else "import", best[3])
+            elif name in visiting:
+                res = None   # a cycle: this branch is not a source
+            elif is_fluid and not can_import and (name in anywhere or name in makers):
+                res = None   # molten metal, lava, ammonia...: cannot be shipped, has to be made here
+            elif name in anywhere or name in makers:
+                res = (1, IMPORT_PENALTY, "import", None)   # made or mined elsewhere, cannot be made here
+            else:
+                planet = next((p for sig, p in local_to.items() if sig in name), None)
+                if planet and planet != host and not is_fluid:
+                    res = (1, IMPORT_PENALTY, "import", None)   # a Gleba plant, Fulgora scrap... brought in
+                else:
+                    res = (0, 0.0 if is_fluid else 1.0, "avail", None)   # nothing provides it: free / raw item
+        if name not in visiting:
+            memo[key] = res
+        return res
+
+    def source(host, name, is_fluid=False):
+        res = pick(host, name, is_fluid)
+        return ("import", None) if res is None else (res[2], res[3])
+
+    source.availability = avail
+    return source
+
+
+def make_supply(recipes, raw, machines=None, raw_cost=None, surfaces=None):
+    """Function plan(name, is_fluid=False, host=None) -> dict for 1 item/s of `name` (normal quality):
       stages: list of dict(kind 'recipe'|'mining', name, machine, per_s crafts or items per s,
               machines count, power_w, tiles), biggest machine count first
       size, power_w, machines: totals
       imports: {item: rate} for items that nothing here makes (recipe-less, not mined)
-    """
+    With host (a surface name) recipes and mining follow what that surface offers
+    (make_host_sources); anything it lacks is listed under imports. plan.scale(inputs, host)
+    sums it over a loop's normal-quality inputs; for a host of "any planet" it picks the planet
+    where the chain is smallest."""
     machines = machines or qt.build_machine_index(raw)
     resources = qt.build_resource_index(raw)
     raw_cost = raw_cost or qt.make_raw_cost(recipes, resources)
@@ -40,6 +168,9 @@ def make_supply(recipes, raw, machines=None, raw_cost=None):
         t = (e.get("minable") or {}).get("mining_time") or 1.0
         for item in resources[rname]["produces"]:
             mining_time.setdefault(item, (t, resources[rname]["category"], (e.get("minable") or {}).get("required_fluid")))
+    host_source = make_host_sources(recipes, raw, resources, surfaces)
+    host_mined = {h: set().union(*(r["produces"] for n, r in resources.items() if n in names))
+                  for h, names in _planet_entities(raw).items()}
     memo = {}
 
     def mining_stage(name, rate):
@@ -51,14 +182,21 @@ def make_supply(recipes, raw, machines=None, raw_cost=None):
         return dict(kind="mining", name=name, machine=drill["name"], per_s=rate, machines=count,
                     power_w=count * drill["energy"], tiles=tiles)
 
-    def expand(name, rate, is_fluid, acc):
-        r = None if name in mining_time and not is_fluid else raw_cost.source(name)
-        if name in mining_time and not is_fluid:
-            st = mining_stage(name, rate)
-            _add(acc, st)
+    def expand(name, rate, is_fluid, acc, host):
+        if host is None:   # no surface: the recipe make_raw_cost prices, anything mined is mined
+            mined = name in mining_time and not is_fluid
+            r = None if mined else raw_cost.source(name)
+        else:
+            kind, r = host_source(host, name, is_fluid)
+            mined = kind == "avail" and name in mining_time and not is_fluid and name in host_mined.get(host, ())
+            if kind == "import":
+                acc["imports"][name] = acc["imports"].get(name, 0.0) + rate
+                return
+        if mined:
+            _add(acc, mining_stage(name, rate))
             return
         if r is None:
-            if not is_fluid:
+            if not is_fluid and host is None:
                 acc["imports"][name] = acc["imports"].get(name, 0.0) + rate
             return
         machine = qt.pick_machine(r["categories"], machines)
@@ -77,7 +215,7 @@ def make_supply(recipes, raw, machines=None, raw_cost=None):
                        power_w=count * machine["energy"] * (1 if machine["electric"] else qt.BURNER_SPOILAGE_FACTOR),
                        tiles=count * h * v))
         for i in r.get("ingredients", []):
-            expand(i["name"], i["amount"] * crafts, i.get("type") == "fluid", acc)
+            expand(i["name"], i["amount"] * crafts, i.get("type") == "fluid", acc, host)
 
     def _add(acc, st):
         key = (st["kind"], st["name"])
@@ -88,27 +226,46 @@ def make_supply(recipes, raw, machines=None, raw_cost=None):
             for f in ("per_s", "machines", "power_w", "tiles"):
                 cur[f] += st[f]
 
-    def plan(name, is_fluid=False):
-        key = (name, is_fluid)
+    def plan(name, is_fluid=False, host=None):
+        key = (name, is_fluid, host)
         if key in memo:
             return memo[key]
         acc = dict(stages={}, imports={})
-        expand(name, 1.0, is_fluid, acc)
+        expand(name, 1.0, is_fluid, acc, host)
         stages = sorted(acc["stages"].values(), key=lambda s: -s["machines"])
         out = dict(stages=stages, imports=acc["imports"], machines=sum(s["machines"] for s in stages),
                    size=sum(s["tiles"] for s in stages), power_w=sum(s["power_w"] for s in stages))
         memo[key] = out
         return out
 
-    plan.scale = lambda inputs: scale_plans(plan, inputs)
+    plan.scale = lambda inputs, host=None: scale_plans(plan, inputs, host)
     return plan
 
 
-def scale_plans(plan, inputs):
-    """Sum plan(input) * input rate over a loop's normal-quality inputs (per_unit['inputs'])."""
+def scale_plans(plan, inputs, host=None):
+    """Sum plan(input) * input rate over a loop's normal-quality inputs (per_unit['inputs']) on `host`.
+    host: a surface name. "any planet (no fluid lock)" and the Space Platform (which mines and
+    pumps nothing, so its inputs are made planetside) use Nauvis when everything is there, else
+    whichever planet needs the least area with its size penalty. Anything else unknown (a
+    conflicting fluid lock) leaves the chain surface-less. The result carries host and its size penalty."""
+    if host in PLANETS:
+        return _scale(plan, inputs, host)
+    if host == "Space Platform" or (host and host.startswith("any planet")):
+        best = None
+        for p in PLANETS:
+            cand = _scale(plan, inputs, p)
+            # fewest imports first (a planet with everything in reach), Nauvis on a tie, then least area
+            key = (round(sum(cand["imports"].values()), 6), p != "Nauvis", cand["size"] * cand["penalty"])
+            if best is None or key < best[0]:
+                best = (key, cand)
+        return best[1]
+    return _scale(plan, inputs, None)
+
+
+def _scale(plan, inputs, host):
     stages, imports = {}, {}
     for i in inputs:
-        p = plan(i["name"], i["type"] == "fluid")
+        p = plan(i["name"], i["type"] == "fluid", host)
         for s in p["stages"]:
             key = (s["kind"], s["name"])
             cur = stages.setdefault(key, dict(s, per_s=0.0, machines=0.0, power_w=0.0, tiles=0.0))
@@ -117,5 +274,6 @@ def scale_plans(plan, inputs):
         for k, v in p["imports"].items():
             imports[k] = imports.get(k, 0.0) + v * i["rate"]
     out = sorted(stages.values(), key=lambda s: -s["machines"])
-    return dict(stages=out, imports=imports, machines=sum(s["machines"] for s in out),
+    return dict(stages=out, imports=imports, machines=sum(s["machines"] for s in out), host=host,
+                penalty=qt.HOST_SIZE_PENALTY.get(host, 1.0),
                 size=sum(s["tiles"] for s in out), power_w=sum(s["power_w"] for s in out))

@@ -144,7 +144,7 @@ class AnalysisService:
                                                items=self._loopable_items(recipes), belts=self._belts(raw),
                                                beacons=self._beacons(raw),
                                                raw_cost=raw_cost)
-                self._loaded.supply = supply.make_supply(recipes, raw, machines, raw_cost)
+                self._loaded.supply = supply.make_supply(recipes, raw, machines, raw_cost, self._loaded.surfaces)
                 gone = self._unobtainable(recipes, raw)
                 self._loaded.items = [i for i in self._loaded.items if i not in gone]
                 # no loop through a loader or infinity chest either
