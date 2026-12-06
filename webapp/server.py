@@ -6,7 +6,7 @@ the only dependencies are the ones quality_tool.py already needs plus jinja2.
 Routes (the same URLs `python3 -m webapp.build` writes as static files):
     GET /                             search dialog
     GET /<item>/                      ranked loops + build planner, default settings
-    GET /<item>/<modules>-<research>/ the same for other settings, e.g. /tungsten-plate/epic-none/
+    GET /<item>/<modules>-<research>[-chain]/ the same for other settings, e.g. /tungsten-plate/epic-none/
     GET /items.json                   item names the search box suggests
     GET /static/<file>                CSS/JS/icons
     GET /api/<item>.json              the raw cached analysis (dev server only)
@@ -57,7 +57,13 @@ def icon_subset(rows, item):
     for r in rows:
         names.update([r["name"], r["machine"]])
         names.update(n for n in (r.get("detour"), r["per_unit"].get("detour_machine")) if n)
+        for st in r["per_unit"].get("stages", []):
+            names.update([st["machine"], st["recipe"].removesuffix("-recycling") if st["kind"] == "recycle" else st["recipe"]])
+        names.update(r["per_unit"].get("recipes", []))
+        names.update(i for i in r["per_unit"].get("items", {}))
         names.update(x["name"] for x in r["per_unit"]["inputs"] + r["per_unit"]["outputs"])
+        for st in (r.get("supply") or {}).get("stages", []):
+            names.update([st["name"], st["machine"]])
     found = {n: ICON_SHEET["icons"][n] for n in names if n in ICON_SHEET["icons"]}
     return dict(url=ICON_SHEET["url"], cell=ICON_SHEET["cell"], width=ICON_SHEET["width"],
                 height=ICON_SHEET["height"], icons=found)
@@ -83,8 +89,9 @@ METRICS = [
 
 def metric_values(row):
     pu = row["per_unit"]
-    return dict(input=row["raw_input"], area=pu["size"] * row["size_penalty"],
-                power=pu["power_w"] / 1e6, quality_modules=pu["quality_modules"])
+    supply = row.get("supply") or dict(size=0.0, power_w=0.0)   # machines making the inputs, when counted
+    return dict(input=row["raw_input"], area=(pu["size"] + supply["size"]) * row["size_penalty"],
+                power=(pu["power_w"] + supply["power_w"]) / 1e6, quality_modules=pu["quality_modules"])
 
 
 def bar_rows(rows):
@@ -209,7 +216,7 @@ def item_context(service, item, options):
     return dict(item=item, options=options, rows=rows, model=model,
                 bars=bar_rows(rows), dominated=dominated, tradeoffs=tradeoffs(rows, dominated), metrics=METRICS,
                 tiers=svc.TIERS, tier_multiplier=svc.TIER_MULTIPLIER, belts=service.belts(),
-                research_levels=svc.RESEARCH_LEVELS, default_options=svc.DEFAULT_OPTIONS,
+                research_levels=svc.RESEARCH_LEVELS, intermediates=svc.INTERMEDIATES, default_options=svc.DEFAULT_OPTIONS,
                 icon_data=icon_subset(rows, item))
 
 

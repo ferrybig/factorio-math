@@ -157,6 +157,35 @@ For every candidate it also reports:
   production plan, and weighs every raw item the same. The underlying loop `ratio` (normal
   input per legendary output, independent of batch sizes and craft times) is still in each
   row.
+- **`--intermediates`** — also counts the machines that make those normal-quality inputs
+  from mined resources (`supply.py`: furnaces, miners, foundries... each at base speed, no
+  modules, no beacons, the same recipe pick as `raw/leg`), adding their tiles and power to
+  the row. Without it only the loop itself (crafters, recyclers, beacons) is counted, so an
+  extraction loop looks cheaper than it is: it still has to make the normal target item.
+  Each row's `supply` field lists the machines per stage. The chain follows the row's surface:
+  recipes the surface forbids are out, only what its planet mines or pumps (resources, tile
+  fluids: water, lava, heavy oil, ammoniacal solution; what an item spoils into counts as made from it:
+  Gleba's iron and copper ore come from bacteria, made by the iron-bacteria recipe or cultivated)
+  is there, and the recipe with the fewest imports wins, then the item's own recipe, then
+  the fewest raw items. So plastic is `plastic-bar` in a cryogenic plant on Nauvis, Vulcanus
+  (coal liquefaction), Fulgora and Aquilo (coal brought in), and `bioplastic` in a biochamber on
+  Gleba; iron plates on Vulcanus come from casting lava. Barrelable fluids can be imported,
+  molten metal and ammonia cannot. A row that can be built anywhere (and the Space Platform,
+  which mines and pumps nothing) gets its inputs from Nauvis when everything is there, else from
+  the planet with the fewest imports.
+- **Mixed routes** (`network.py`) — instead of one fixed loop shape the LP takes any set of
+  recipes (`python3 network.py iron-plate pipe casting-pipe-to-ground`) and finds the cheapest
+  mix in raw items for 1 legendary item/s: every recipe in every module split at every quality
+  tier, recyclers for every item, normal-quality items bought at their raw cost.
+  `python3 test_network.py` checks that it reproduces the tool's loops exactly (iron chest,
+  concrete with and without the hazard detour...). `analyze(..., mixes=True)` (the site) adds
+  **mixed route** rows: around each of the best loops it adds the recipes that make the same
+  items another way (casting a pipe-to-ground instead of assembling it, concrete from molten
+  iron), the target's own other recipes and one-step ingredients (a pipe from the target's
+  plates), then solves twice, for the ranking score and for the fewest raw items, per host.
+  A mix is shown only when it wins a bar by 3% and no other row is as good on all four bars.
+  Because the LP picks the setup per quality, it can also beat a single loop on its own: quantum
+  processor uses 5 productivity modules at the top tier and 1 quality + 4 productivity below it.
 - **mods@60/s** / **tiles@60/s** — real machine/module/space cost at a 60-items/s target
   output rate, accounting for actual craft times (so a slow recipe like artillery-shell
   correctly needs far more machines than a fast one like turbo-transport-belt, which a

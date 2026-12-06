@@ -287,6 +287,10 @@ def load_data():
         recipes = json.load(f)
     with open(os.path.join(HERE, "data-raw-dump.json")) as f:
         raw = json.load(f)
+    for r in recipes:   # 2.1 lists crafting_categories as `categories`; no list means plain crafting
+        cats = r.get("categories") or [r.get("category") or "crafting"]
+        r["categories"] = cats
+        r["category"] = cats[0]
     return recipes, raw
 
 
@@ -350,6 +354,19 @@ def build_resource_index(raw):
     return res
 
 
+def producer_recipes(recipes):
+    """item or fluid name -> the recipes that make it as their main result. Recycling, barrels,
+    asteroid crushing, parameters and recipes without results are left out."""
+    makers = {}
+    for r in recipes:
+        if (r["name"].endswith("-recycling") or r.get("category") in ("recycling", "crushing", "recycling-or-hand-crafting")
+                or "barrel" in r["name"] or r["name"].startswith(("parameter", "recipe-unknown")) or not r.get("results")):
+            continue
+        main = r["results"][0]   # side products (stone from molten-iron-from-lava) don't make a recipe "the" source
+        makers.setdefault(main["name"], []).append(r)
+    return makers
+
+
 def make_raw_cost(recipes, resources=None):
     """Function (name, is_fluid=False) -> how many raw items one `name` costs. Raw items are
     what's mined (build_resource_index) or has no recipe at all, and count 1 each; fluids
@@ -364,14 +381,8 @@ def make_raw_cost(recipes, resources=None):
     mined = set()
     for r in (resources or {}).values():
         mined |= r["produces"]
-    makers = {}
-    for r in recipes:
-        if (r["name"].endswith("-recycling") or r.get("category") in ("recycling", "crushing", "recycling-or-hand-crafting")
-                or "barrel" in r["name"] or r["name"].startswith(("parameter", "recipe-unknown")) or not r.get("results")):
-            continue
-        main = r["results"][0]   # side products (stone from molten-iron-from-lava) don't make a recipe "the" source
-        makers.setdefault(main["name"], []).append(r)
-    memo, visiting = {}, set()
+    makers = producer_recipes(recipes)
+    memo, visiting, source = {}, set(), {}
 
     def yield_of(recipe, name):
         x = recipe["results"][0]
@@ -390,7 +401,7 @@ def make_raw_cost(recipes, resources=None):
         if name in visiting:
             return None   # a cycle (kovarex...): this branch isn't a source
         visiting.add(name)
-        best = None
+        best, best_recipe = None, None
         # the item's own recipe is the canonical source (iron plate = 1 ore, not lava via a
         # foundry); items without one (molten iron, plastic...) take the cheapest alternative
         options = [r for r in makers[name] if r["name"] == name] or makers[name]
@@ -404,18 +415,31 @@ def make_raw_cost(recipes, resources=None):
                 total += i["amount"] * c
             if ok and (best is None or total / yield_of(r, name) < best):
                 best = total / yield_of(r, name)
+                best_recipe = r
         visiting.discard(name)
         if best is None:
             return None
         memo[name] = best
+        source[name] = best_recipe
         return best
 
-    return lambda name, is_fluid=False: cost(name, is_fluid) or 0.0
+    def raw_cost(name, is_fluid=False):
+        return cost(name, is_fluid) or 0.0
+
+    def source_recipe(name):
+        """The recipe raw_cost treats as making `name` (None for mined or recipe-less items)."""
+        cost(name)
+        return source.get(name)
+
+    raw_cost.source = source_recipe
+    return raw_cost
 
 
-def pick_machine(category, machines, exclude_recycling=True):
-    cat = category or "crafting"
-    candidates = [m for m in machines if cat in m["categories"] and (not exclude_recycling or "recycling" not in m["name"])]
+def pick_machine(categories, machines, exclude_recycling=True):
+    """Best machine for a recipe: `categories` is its category list (a lone string works too);
+    any machine that handles one of them can craft it."""
+    cats = {categories} if isinstance(categories, str) else set(categories or ["crafting"])
+    candidates = [m for m in machines if cats & m["categories"] and (not exclude_recycling or "recycling" not in m["name"])]
     if not candidates:
         return None
     candidates.sort(key=lambda m: (m["base_prod"], m["slots"]), reverse=True)
@@ -566,7 +590,7 @@ def find_ingredient_candidates(item, recipes, surfaces=None):
         host_options, imports = guess_hosts_and_imports(ing_items, allowed_surfaces(r, surfaces))
         craft_time = r.get("energy_required") or 0.5
         recycle_time = rec.get("energy_required") or 0.5
-        out.append(dict(mode="ingredient", name=r["name"], category=r.get("category"), w_in=w_in,
+        out.append(dict(mode="ingredient", name=r["name"], category=r["categories"], w_in=w_in,
                          n_out=n_out, allow_prod=allow_prod, host_options=host_options, imports=imports,
                          craft_time=craft_time, recycle_time=recycle_time, ingredients=ing_items))
     return out
@@ -590,7 +614,7 @@ def find_self_candidate(item, recipes, surfaces=None):
     host_options, imports = guess_hosts_and_imports(ing_items, allowed_surfaces(r, surfaces))
     craft_time = r.get("energy_required") or 0.5
     recycle_time = rec.get("energy_required") or 0.5
-    return dict(mode="self", name=r["name"], category=r.get("category"), n_out=n_out,
+    return dict(mode="self", name=r["name"], category=r["categories"], n_out=n_out,
                 allow_prod=allow_prod, host_options=host_options, imports=imports,
                 returns_ingredients=returns_ingredients, returns_self=returns_self,
                 craft_time=craft_time, recycle_time=recycle_time, ingredients=ing_items)
@@ -628,7 +652,7 @@ def find_detour_candidate(item, recipes, surfaces=None):
     if v is None:
         return None
     vrec = by_name[v["name"] + "-recycling"]
-    c.update(detour=v["name"], detour_category=v.get("category"), detour_allow_prod=bool(v.get("allow_productivity")),
+    c.update(detour=v["name"], detour_category=v["categories"], detour_allow_prod=bool(v.get("allow_productivity")),
              detour_n=v["results"][0]["amount"], detour_time=v.get("energy_required") or 0.5,
              recycle_time=vrec.get("energy_required") or 0.5)
     return c
@@ -997,14 +1021,26 @@ DEFAULT_OPTIONS = dict(
 )
 
 
-def analyze(item, recipes, machines, recycler, args, surfaces=None, raw_cost=None):
+# The four bars of the ranking (lower is better): resources, area, power, quality modules.
+BARS = dict(input=lambda r: r["raw_input"],
+            area=lambda r: (r["per_unit"]["size"] + (r.get("supply") or {"size": 0.0})["size"]) * r["size_penalty"],
+            power=lambda r: r["per_unit"]["power_w"] + (r.get("supply") or {"power_w": 0.0})["power_w"],
+            quality_modules=lambda r: r["per_unit"]["quality_modules"])
+
+
+def analyze(item, recipes, machines, recycler, args, surfaces=None, raw_cost=None, supply=None,
+            include_supply=False, mixes=False):
     """Every viable loop for `item`, best score first (an empty list if there's none).
     args needs the DEFAULT_OPTIONS fields. Each row is a plain dict; row["per_unit"] holds
     machine/module/power/flow numbers per 1 legendary item/s. surfaces (build_surface_index)
     restricts hosts to where each recipe's surface_conditions allow it; None = unrestricted.
     raw_cost (make_raw_cost) prices every normal-quality input in raw items, so loops that
     need different extra ingredients rank on what they really consume (row["raw_input"], per
-    legendary item); without it only recipes with no mined-resource info are used."""
+    legendary item); without it only recipes with no mined-resource info are used.
+    supply (supply.make_supply) adds row["supply"], the machines that produce the normal-quality
+    inputs from mined resources; with include_supply their area and power also count in the
+    row's size and power_w (so in the score), making loops that eat different intermediates
+    comparable on the whole chain. mixes adds the best mixed route(s) of network.network_rows."""
     raw_cost = raw_cost or make_raw_cost(recipes)
     q_rec = recycler["slots"] * args.quality_effect
 
@@ -1028,34 +1064,65 @@ def analyze(item, recipes, machines, recycler, args, surfaces=None, raw_cost=Non
     if not results:
         return []
 
-    for r in results:
-        for i in r["per_unit"]["inputs"]:
-            i["raw"] = i["rate"] * raw_cost(i["name"], i["type"] == "fluid")   # raw items this input stands for
-        r["raw_input"] = sum(i["raw"] for i in r["per_unit"]["inputs"])
-    best_ratio = min(r["raw_input"] for r in results if r["raw_input"] > 0) if any(r["raw_input"] > 0 for r in results) else 1.0
-    for r in results:
-        r["effective_size"] = r["size"] * r["size_penalty"]
-        r["score"] = (args.w_ratio * (r["raw_input"] / best_ratio)
-                      + args.w_modules * r["modules_needed"]
-                      + args.w_complexity * (r["complexity"] ** args.complexity_exponent)
-                      + args.w_space * r["effective_size"]
-                      + args.w_power * r["power_w"] / 1e6)
-    results.sort(key=lambda r: r["score"])
+    def annotate(r):
+        if "raw_input" not in r:
+            for i in r["per_unit"]["inputs"]:
+                i["raw"] = i["rate"] * raw_cost(i["name"], i["type"] == "fluid")   # raw items this input stands for
+            r["raw_input"] = sum(i["raw"] for i in r["per_unit"]["inputs"])
+        if supply is not None:
+            r["supply"] = supply.scale([i for i in r["per_unit"]["inputs"] if i["type"] == "item"], r["host"])
+            # the row's size is multiplied by its own host penalty later; the inputs' host may differ
+            r["supply"]["size"] *= r["supply"]["penalty"] / r["size_penalty"]
+            if include_supply:
+                r["size"] += r["supply"]["size"] * SCORE_RATE
+                r["power_w"] += r["supply"]["power_w"] * SCORE_RATE
 
-    min_modules = min(r["modules_needed"] for r in results)
-    min_size = min(r["effective_size"] for r in results)
+    def rank(results):
+        best_ratio = min(r["raw_input"] for r in results if r["raw_input"] > 0) if any(r["raw_input"] > 0 for r in results) else 1.0
+        for r in results:
+            r["effective_size"] = r["size"] * r["size_penalty"]
+            r["score"] = (args.w_ratio * (r["raw_input"] / best_ratio)
+                          + args.w_modules * r["modules_needed"]
+                          + args.w_complexity * (r["complexity"] ** args.complexity_exponent)
+                          + args.w_space * r["effective_size"]
+                          + args.w_power * r["power_w"] / 1e6)
+        results.sort(key=lambda r: r["score"])
+        min_modules = min(r["modules_needed"] for r in results)
+        min_size = min(r["effective_size"] for r in results)
+        for r in results:
+            tags = []
+            if r is results[0]:
+                tags.append("BEST SCORE")
+            if r["raw_input"] == best_ratio:
+                tags.append("BEST RESOURCE")
+            if r["modules_needed"] == min_modules:
+                tags.append("FEWEST MODULES")
+            if r["effective_size"] == min_size:
+                tags.append("SMALLEST")
+            r["tags"] = tags
+            r["vs_best"] = r["raw_input"] / best_ratio
+
     for r in results:
-        tags = []
-        if r is results[0]:
-            tags.append("BEST SCORE")
-        if r["raw_input"] == best_ratio:
-            tags.append("BEST RESOURCE")
-        if r["modules_needed"] == min_modules:
-            tags.append("FEWEST MODULES")
-        if r["effective_size"] == min_size:
-            tags.append("SMALLEST")
-        r["tags"] = tags
-        r["vs_best"] = r["raw_input"] / best_ratio
+        annotate(r)
+    rank(results)
+    if mixes:
+        import network   # lazy: network imports this module
+        extra = network.network_rows(item, results, recipes, machines, recycler, args, raw_cost, surfaces,
+                                     supply, include_supply)
+        for r in extra:
+            annotate(r)
+        # keep a mixed route only if it wins a bar by a margin (the other rows already cover the
+        # rest) and no other row is at least as good on all four bars
+        floor = {k: min(f(r) for r in results) for k, f in BARS.items()}
+        pool = results + [r for r in extra if any(f(r) < 0.97 * floor[k] for k, f in BARS.items())]
+        vals = {id(r): [f(r) for f in BARS.values()] for r in pool}
+
+        def beaten(r):
+            a = vals[id(r)]
+            return any(o is not r and all(y <= x * (1 + 1e-9) for x, y in zip(a, vals[id(o)]))
+                       and any(y < x * (1 - 1e-9) for x, y in zip(a, vals[id(o)])) for o in pool)
+        results.extend(r for r in pool[len(results):] if not beaten(r))
+        rank(results)
     return results
 
 
@@ -1064,6 +1131,8 @@ def main():
                                  epilog=SCORE_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("item")
     p.add_argument("--chain", action="store_true")
+    p.add_argument("--intermediates", action="store_true",
+                   help="count the machines that make the normal-quality inputs from mined resources")
     for opt, default in DEFAULT_OPTIONS.items():
         p.add_argument("--" + opt.replace("_", "-"), type=float, default=default)
     args = p.parse_args()
@@ -1073,8 +1142,10 @@ def main():
     recycler = next(m for m in machines if m["name"] == "recycler")
     q_rec = recycler["slots"] * args.quality_effect
 
-    results = analyze(args.item, recipes, machines, recycler, args, build_surface_index(raw),
-                      make_raw_cost(recipes, build_resource_index(raw)))
+    import supply as supply_mod
+    raw_cost = make_raw_cost(recipes, build_resource_index(raw))
+    results = analyze(args.item, recipes, machines, recycler, args, build_surface_index(raw), raw_cost,
+                      supply_mod.make_supply(recipes, raw, machines, raw_cost, build_surface_index(raw)), args.intermediates)
     if not results:
         print(f"No viable craft+recycle loop found for '{args.item}'.")
         sys.exit(0)

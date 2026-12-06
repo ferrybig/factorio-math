@@ -101,12 +101,15 @@
   if (settings) {
     settings.addEventListener("submit", (event) => event.preventDefault());
     settings.addEventListener("change", () => {
-      const slug = `${settings.elements.modules.value}-${settings.elements.research.value}`;
+      const e = settings.elements;
+      const slug = `${e.modules.value}-${e.research.value}-${e.intermediates.value}`;
+      // the URL slug leaves out "off" and spells "on" as "chain": epic-none-chain
       const params = new URLSearchParams(location.search);
       params.delete("pick");
       params.delete("beacons");
       const query = params.size ? `?${params}` : "";
-      location.href = itemUrl(settings.dataset.item, slug === settings.dataset.default ? "" : `${slug}/`) + query;
+      const path = slug === settings.dataset.default ? "" : `${slug.replace(/-off$/, "").replace(/-on$/, "-chain")}/`;
+      location.href = itemUrl(settings.dataset.item, path) + query;
     });
   }
 })();

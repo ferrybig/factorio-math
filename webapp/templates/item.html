@@ -13,7 +13,7 @@
   </h1>
 
   <form class="inside-shallow settings" id="settings" data-item="{{ item }}"
-        data-default="{{ default_options.modules }}-{{ default_options.research }}">
+        data-default="{{ default_options.modules }}-{{ default_options.research }}-{{ default_options.intermediates }}">
     <label>Module quality
       <select class="dropdown" name="modules">
         {% for t in tiers %}<option value="{{ t }}" {% if t == options.modules %}selected{% endif %}>{{ t|display }}</option>{% endfor %}
@@ -24,7 +24,14 @@
         {% for key, r in research_levels.items() %}<option value="{{ key }}" {% if key == options.research %}selected{% endif %}>{{ r.label }}</option>{% endfor %}
       </select>
     </label>
-    <span class="settings-note">Module quality applies to quality &amp; productivity modules in every machine.
+    <label>Intermediates
+      <select class="dropdown" name="intermediates">
+        {% for key, label in intermediates.items() %}<option value="{{ key }}" {% if key == options.intermediates %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <span class="settings-note">Counted: area and power also include the furnaces, miners and assemblers that make every
+      normal-quality input from mined resources (base speed, no modules or beacons), so extraction loops pay for the
+      normal item they extract. Module quality applies to quality &amp; productivity modules in every machine.
       Late game research means level 20 of the productivity research: +200% on every capped recipe (steel, plastic,
       low density structure...). Each level costs 1.5&times; the last, so the +300% cap (level 30) is out of reach.</span>
   </form>
@@ -54,8 +61,11 @@
         <span class="rank-no">{{ loop.index }}</span>
         <div class="rank-loop">
           <div class="rank-name">
-            {{ icon(r.name, 24) }}{{ r.name|display }}{% if r.detour %} {{ icon(r.detour, 24) }}<span class="detour-plus">+ {{ r.detour|display }}</span>{% endif %}
-            {% if r.mode == "ingredient" %}
+            {% if r.mode == "network" %}{% for n in r.recipes %}{% if not loop.first %}<span class="detour-plus">+</span>{% endif %}{{ icon(n, 24) }}{{ n|display }}{% endfor %}
+            {% else %}{{ icon(r.name, 24) }}{{ r.name|display }}{% endif %}{% if r.detour %} {{ icon(r.detour, 24) }}<span class="detour-plus">+ {{ r.detour|display }}</span>{% endif %}
+            {% if r.mode == "network" %}
+            <span class="badge badge-self" title="{{ 'Fewest raw items' if r.goal == 'resource' else 'Best score' }} over every mix of these recipes, module setups and qualities (linear program): a different recipe or setup can make each quality tier">mixed route</span>
+            {% elif r.mode == "ingredient" %}
             <span class="badge badge-extract" title="Craft {{ r.name|display }} from {{ item|display }} and recycle it, at every quality, to extract legendary {{ item|display }}">extract</span>
             {% elif r.per_unit.kind == "decay" and r.per_unit.recycle_only %}
             <span class="badge badge-decay" title="{{ item|display }} has no recipe of its own and recycling it gives back {{ item|display }} itself: feed normal ones into recyclers and recycle the non-legendary ones over and over">recycle only</span>
@@ -68,7 +78,8 @@
             {% endif %}
           </div>
           <div class="rank-meta">
-            {% if r.per_unit.recycle_only %}{{ icon("recycler", 16) }}Recyclers only · {{ r.recycler_slots }}×Q
+            {% if r.mode == "network" %}{{ icon(r.machine, 16) }}{{ r.machine|display }} · {{ r.n_qual }}×Q{% if r.n_prod %} {{ r.n_prod }}×P{% endif %} (main line)
+            {% elif r.per_unit.recycle_only %}{{ icon("recycler", 16) }}Recyclers only · {{ r.recycler_slots }}×Q
             {% else %}{{ icon(r.machine, 16) }}{{ r.machine|display }} · {{ r.n_qual }}×Q{% if r.n_prod %} {{ r.n_prod }}×P{% endif %}{% endif %}
             · {{ r.host }}{% if r.imports %} · imports {{ r.imports|join(", ") }}{% endif %}
           </div>
@@ -142,6 +153,8 @@ Per 1 legendary {{ item|display }}, normal quality in:
   <div class="inside-deep flow-wrap"><svg id="plan-flow" role="img" aria-label="Flowchart of the quality loop"></svg></div>
   <h3 class="subhead">Belt loads <span>every flow you need to belt, split by quality</span></h3>
   <div class="inside-deep table-wrap"><table class="tier-table" id="plan-belts"></table></div>
+  <h3 class="subhead" id="plan-supply-head" hidden>Making the inputs <span>normal quality, from mined resources</span></h3>
+  <div class="inside-deep table-wrap" id="plan-supply-wrap" hidden><table class="tier-table" id="plan-supply"></table></div>
   <h3 class="subhead">Machines per quality</h3>
   <div class="inside-deep table-wrap"><table class="tier-table" id="plan-tiers"></table></div>
   <p class="note" id="plan-note"></p>

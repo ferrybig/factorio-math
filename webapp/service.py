@@ -3,7 +3,7 @@ Model layer for the web UI: loads the game dumps once, runs quality_tool.analyze
 caches the results (in memory, plus a JSON file per item/options under .cache/ so the
 cache survives restarts).
 
-The disk cache key includes a hash of quality_tool.py and the size/mtime of the data
+The disk cache key includes a hash of quality_tool.py , supply.py and network.py and the size/mtime of the data
 dumps, so changing the math or refreshing the dumps invalidates old entries by itself.
 """
 import hashlib
@@ -13,6 +13,7 @@ import threading
 from types import SimpleNamespace
 
 import quality_tool as qt
+import supply
 
 TIERS = ["normal", "uncommon", "rare", "epic", "legendary"]
 # Module/building quality multiplier per tier (Factorio 2.0: +30% per level, legendary 2.5x).
@@ -31,7 +32,15 @@ DEFAULT_MODULE_TIER = "legendary"
 RESEARCH_LEVELS = {"late": dict(percent=200.0, label="Uses late game research boosts"),
                    "none": dict(percent=0.0, label="No productivity research")}
 DEFAULT_RESEARCH = "late"
-DEFAULT_OPTIONS = dict(modules=DEFAULT_MODULE_TIER, research=DEFAULT_RESEARCH)
+DEFAULT_OPTIONS = dict(modules=DEFAULT_MODULE_TIER, research=DEFAULT_RESEARCH, intermediates="off")
+# Whether the ranking also counts the machines that make each loop's normal-quality inputs from
+# mined resources (supply.py). Off by default; "on" doubles the pages.
+INTERMEDIATES = {"off": "Not counted", "on": "Counted down to mined resources"}
+# Items with no page: nothing a player can build or a quality loop is worth. Hidden items
+# (loaders, infinity chests...) and recipes no research ever unlocks are dropped by rule, see
+# AnalysisService._unobtainable; these are the tools and by-products the rules don't catch.
+USELESS_ITEMS = {"blueprint", "blueprint-book", "deconstruction-planner", "upgrade-planner",
+                 "depleted-uranium-fuel-cell"}
 
 
 def display_name(name):
@@ -45,7 +54,7 @@ def normalize_item(text):
 
 
 def parse_options(query):
-    """Dict with "modules" and "research" (e.g. from a URL) -> the web UI's option dict,
+    """Dict with "modules", "research" and "intermediates" (e.g. from a URL) -> the web UI's option dict,
     with defaults for anything missing or invalid."""
     tier = query.get("modules", DEFAULT_MODULE_TIER)
     if tier not in TIER_MULTIPLIER:
@@ -53,25 +62,33 @@ def parse_options(query):
     research = query.get("research", DEFAULT_RESEARCH)
     if research not in RESEARCH_LEVELS:
         research = DEFAULT_RESEARCH
-    return dict(modules=tier, research=research)
+    intermediates = query.get("intermediates", DEFAULT_OPTIONS["intermediates"])
+    if intermediates not in INTERMEDIATES:
+        intermediates = DEFAULT_OPTIONS["intermediates"]
+    return dict(modules=tier, research=research, intermediates=intermediates)
 
 
 def all_options():
     """Every option combination the UI offers, default first."""
-    combos = [dict(modules=t, research=r) for t in reversed(TIERS) for r in RESEARCH_LEVELS]
+    combos = [dict(modules=t, research=r, intermediates=i)
+              for t in reversed(TIERS) for r in RESEARCH_LEVELS for i in INTERMEDIATES]
     return sorted(combos, key=lambda o: o != DEFAULT_OPTIONS)
 
 
 def options_slug(options):
-    """URL path segment for non-default options ('epic-none'), '' for the defaults."""
-    return "" if options == DEFAULT_OPTIONS else f"{options['modules']}-{options['research']}"
+    """URL path segment for non-default options ('epic-none', 'epic-none-chain' with
+    intermediates), '' for the defaults."""
+    if options == DEFAULT_OPTIONS:
+        return ""
+    return f"{options['modules']}-{options['research']}" + ("-chain" if options["intermediates"] == "on" else "")
 
 
 def parse_options_slug(slug):
     """options_slug() back to options, or None when it isn't one."""
-    modules, _, research = slug.partition("-")
-    if modules in TIER_MULTIPLIER and research in RESEARCH_LEVELS:
-        return dict(modules=modules, research=research)
+    modules, _, rest = slug.partition("-")
+    research, _, chain = rest.partition("-")
+    if modules in TIER_MULTIPLIER and research in RESEARCH_LEVELS and chain in ("", "chain"):
+        return dict(modules=modules, research=research, intermediates="on" if chain else "off")
     return None
 
 
@@ -107,8 +124,11 @@ class AnalysisService:
         self._memory = {}
         self._key_locks = {}
         self._key_locks_lock = threading.Lock()
-        with open(qt.__file__, "rb") as f:
-            code_hash = hashlib.sha256(f.read()).hexdigest()[:16]
+        code = hashlib.sha256()
+        for path in (qt.__file__, os.path.join(qt.HERE, "supply.py"), os.path.join(qt.HERE, "network.py")):
+            with open(path, "rb") as f:
+                code.update(f.read())
+        code_hash = code.hexdigest()[:16]
         data_files = [os.path.join(qt.HERE, n) for n in ("recipes_list.json", "data-raw-dump.json")]
         self._version = code_hash + "|" + "|".join(_file_fingerprint(p) for p in data_files)
 
@@ -118,12 +138,33 @@ class AnalysisService:
                 recipes, raw = qt.load_data()
                 machines = qt.build_machine_index(raw)
                 recycler = next(m for m in machines if m["name"] == "recycler")
+                raw_cost = qt.make_raw_cost(recipes, qt.build_resource_index(raw))
                 self._loaded = SimpleNamespace(recipes=recipes, machines=machines, recycler=recycler,
                                                surfaces=qt.build_surface_index(raw),
                                                items=self._loopable_items(recipes), belts=self._belts(raw),
                                                beacons=self._beacons(raw),
-                                               raw_cost=qt.make_raw_cost(recipes, qt.build_resource_index(raw)))
+                                               raw_cost=raw_cost)
+                self._loaded.supply = supply.make_supply(recipes, raw, machines, raw_cost, self._loaded.surfaces)
+                gone = self._unobtainable(recipes, raw)
+                self._loaded.items = [i for i in self._loaded.items if i not in gone]
+                # no loop through a loader or infinity chest either
+                self._loaded.loop_recipes = [r for r in recipes if r["name"] not in gone]
             return self._loaded
+
+    @staticmethod
+    def _unobtainable(recipes, raw):
+        """Items to leave out of the site: hidden prototypes, items whose only recipe is disabled
+        and never unlocked by research (sandbox-only), and USELESS_ITEMS."""
+        unlocked = {e["recipe"] for t in raw.get("technology", {}).values() for e in t.get("effects") or []
+                    if e.get("type") == "unlock-recipe"}
+        out = set(USELESS_ITEMS)
+        for r in recipes:
+            if r.get("enabled", True) is False and r["name"] not in unlocked:
+                out.add(r["name"])
+        for kind in raw.values():
+            if isinstance(kind, dict):
+                out.update(n for n, e in kind.items() if isinstance(e, dict) and e.get("stack_size") is not None and e.get("hidden"))
+        return out
 
     @staticmethod
     def _loopable_items(recipes):
@@ -227,6 +268,8 @@ class AnalysisService:
 
     def _compute(self, item, options):
         d = self._data()
-        rows = qt.analyze(item, d.recipes, d.machines, d.recycler, to_tool_args(options), d.surfaces, d.raw_cost)
+        chain = options["intermediates"] == "on"
+        rows = qt.analyze(item, d.loop_recipes, d.machines, d.recycler, to_tool_args(options), d.surfaces, d.raw_cost,
+                          d.supply if chain else None, chain, True)
         # round-trip through JSON so the in-memory copy matches what the disk cache returns
         return json.loads(json.dumps(dict(item=item, options=options, rows=rows), default=_json_default))
