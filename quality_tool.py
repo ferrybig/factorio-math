@@ -287,6 +287,10 @@ def load_data():
         recipes = json.load(f)
     with open(os.path.join(HERE, "data-raw-dump.json")) as f:
         raw = json.load(f)
+    for r in recipes:   # 2.1 lists crafting_categories as `categories`; no list means plain crafting
+        cats = r.get("categories") or [r.get("category") or "crafting"]
+        r["categories"] = cats
+        r["category"] = cats[0]
     return recipes, raw
 
 
@@ -371,7 +375,7 @@ def make_raw_cost(recipes, resources=None):
             continue
         main = r["results"][0]   # side products (stone from molten-iron-from-lava) don't make a recipe "the" source
         makers.setdefault(main["name"], []).append(r)
-    memo, visiting = {}, set()
+    memo, visiting, source = {}, set(), {}
 
     def yield_of(recipe, name):
         x = recipe["results"][0]
@@ -390,7 +394,7 @@ def make_raw_cost(recipes, resources=None):
         if name in visiting:
             return None   # a cycle (kovarex...): this branch isn't a source
         visiting.add(name)
-        best = None
+        best, best_recipe = None, None
         # the item's own recipe is the canonical source (iron plate = 1 ore, not lava via a
         # foundry); items without one (molten iron, plastic...) take the cheapest alternative
         options = [r for r in makers[name] if r["name"] == name] or makers[name]
@@ -404,18 +408,31 @@ def make_raw_cost(recipes, resources=None):
                 total += i["amount"] * c
             if ok and (best is None or total / yield_of(r, name) < best):
                 best = total / yield_of(r, name)
+                best_recipe = r
         visiting.discard(name)
         if best is None:
             return None
         memo[name] = best
+        source[name] = best_recipe
         return best
 
-    return lambda name, is_fluid=False: cost(name, is_fluid) or 0.0
+    def raw_cost(name, is_fluid=False):
+        return cost(name, is_fluid) or 0.0
+
+    def source_recipe(name):
+        """The recipe raw_cost treats as making `name` (None for mined or recipe-less items)."""
+        cost(name)
+        return source.get(name)
+
+    raw_cost.source = source_recipe
+    return raw_cost
 
 
-def pick_machine(category, machines, exclude_recycling=True):
-    cat = category or "crafting"
-    candidates = [m for m in machines if cat in m["categories"] and (not exclude_recycling or "recycling" not in m["name"])]
+def pick_machine(categories, machines, exclude_recycling=True):
+    """Best machine for a recipe: `categories` is its category list (a lone string works too);
+    any machine that handles one of them can craft it."""
+    cats = {categories} if isinstance(categories, str) else set(categories or ["crafting"])
+    candidates = [m for m in machines if cats & m["categories"] and (not exclude_recycling or "recycling" not in m["name"])]
     if not candidates:
         return None
     candidates.sort(key=lambda m: (m["base_prod"], m["slots"]), reverse=True)
@@ -566,7 +583,7 @@ def find_ingredient_candidates(item, recipes, surfaces=None):
         host_options, imports = guess_hosts_and_imports(ing_items, allowed_surfaces(r, surfaces))
         craft_time = r.get("energy_required") or 0.5
         recycle_time = rec.get("energy_required") or 0.5
-        out.append(dict(mode="ingredient", name=r["name"], category=r.get("category"), w_in=w_in,
+        out.append(dict(mode="ingredient", name=r["name"], category=r["categories"], w_in=w_in,
                          n_out=n_out, allow_prod=allow_prod, host_options=host_options, imports=imports,
                          craft_time=craft_time, recycle_time=recycle_time, ingredients=ing_items))
     return out
@@ -590,7 +607,7 @@ def find_self_candidate(item, recipes, surfaces=None):
     host_options, imports = guess_hosts_and_imports(ing_items, allowed_surfaces(r, surfaces))
     craft_time = r.get("energy_required") or 0.5
     recycle_time = rec.get("energy_required") or 0.5
-    return dict(mode="self", name=r["name"], category=r.get("category"), n_out=n_out,
+    return dict(mode="self", name=r["name"], category=r["categories"], n_out=n_out,
                 allow_prod=allow_prod, host_options=host_options, imports=imports,
                 returns_ingredients=returns_ingredients, returns_self=returns_self,
                 craft_time=craft_time, recycle_time=recycle_time, ingredients=ing_items)
@@ -628,7 +645,7 @@ def find_detour_candidate(item, recipes, surfaces=None):
     if v is None:
         return None
     vrec = by_name[v["name"] + "-recycling"]
-    c.update(detour=v["name"], detour_category=v.get("category"), detour_allow_prod=bool(v.get("allow_productivity")),
+    c.update(detour=v["name"], detour_category=v["categories"], detour_allow_prod=bool(v.get("allow_productivity")),
              detour_n=v["results"][0]["amount"], detour_time=v.get("energy_required") or 0.5,
              recycle_time=vrec.get("energy_required") or 0.5)
     return c
