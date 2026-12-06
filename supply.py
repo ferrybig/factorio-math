@@ -46,15 +46,10 @@ def host_availability(raw, resources):
         for ent in (auto.get("entity", {}).get("settings") or {}):
             if ent in resources:
                 have |= resources[ent]["produces"]
-            else:   # rocks and ruins hold a finite pile (not a supply); the exception is Gleba's
-                # stromatolites, whose bacteria are what iron and copper ore are cultured from
-                m = (raw.get("simple-entity", {}).get(ent) or {}).get("minable") or {}
-                have |= {x["name"] for x in (m.get("results") or []) if x.get("name", "").endswith("-bacteria")}
+            # rocks, ruins and stromatolites hold a finite pile, so they are not a supply
         for t in (auto.get("tile", {}).get("settings") or {}):
             if t in tile_fluid:
                 have.add(tile_fluid[t])
-        # what a mined item spoils into is there too: Gleba's bacteria turn into iron and copper ore
-        have |= {raw["item"][n]["spoil_result"] for n in have if raw.get("item", {}).get(n, {}).get("spoil_result")}
         out[qt.SURFACE_NAMES.get(pname, pname.capitalize())] = have
     out["Space Platform"] = set()
     return out
@@ -69,6 +64,36 @@ def _planet_entities(raw):
     return out
 
 
+def spoil_recipes(raw):
+    """One pseudo-recipe per item that spoils into another (Gleba's iron and copper bacteria spoil
+    into ore): 1 in, 1 out, no machine, only time."""
+    out = []
+    for name, e in raw.get("item", {}).items():
+        if e.get("spoil_result"):
+            out.append(dict(name=f"{name}-spoiling", categories=["spoiling"], synthetic=True, energy_required=0,
+                            ingredients=[dict(type="item", name=name, amount=1)],
+                            results=[dict(type="item", name=e["spoil_result"], amount=1)]))
+    return out
+
+
+def net_recipe(r, name):
+    """(items made per craft, ingredients) of recipe r for its main result, counting what the recipe
+    gives back of its own ingredients: cultivating bacteria takes 1 and makes 4 (3 net), coal
+    liquefaction gives back its heavy oil. None when it makes no more than it takes."""
+    main = r["results"][0]
+    amount = main.get("amount")
+    if amount is None:
+        amount = (main.get("amount_min", 1) + main.get("amount_max", 1)) / 2
+    made = amount * main.get("probability", 1.0)
+    ing = []
+    for i in r.get("ingredients", []):
+        if i["name"] == main["name"]:
+            made -= i["amount"]
+        else:
+            ing.append(i)
+    return (made, ing) if made > 1e-9 else None
+
+
 def make_host_sources(recipes, raw, resources, surfaces):
     """Function source(host, name, is_fluid) -> ('avail', None) | ('recipe', recipe) | ('import', None):
     where `name` comes from on that surface. Items and fluids the surface mines or pumps are
@@ -80,7 +105,7 @@ def make_host_sources(recipes, raw, resources, surfaces):
     fluids nothing in the game provides (steam, a seed) are free."""
     avail = host_availability(raw, resources)
     anywhere = set().union(*avail.values())
-    makers = qt.producer_recipes(recipes)
+    makers = qt.producer_recipes(list(recipes) + spoil_recipes(raw))
     allowed = {}   # recipe name -> surfaces
 
     def ok(r, host):
@@ -103,8 +128,12 @@ def make_host_sources(recipes, raw, resources, surfaces):
             options = [r for r in makers.get(name, []) if ok(r, host)] if name not in visiting else []
             scored = []
             for r in options:
+                net = net_recipe(r, name)
+                if net is None:
+                    continue
+                made, ingredients = net
                 imports, raw_cost, feasible = 0, 0.0, True
-                for i in r.get("ingredients", []):
+                for i in ingredients:
                     sub = pick(host, i["name"], i.get("type") == "fluid", visiting + (name,))
                     if sub is None:
                         feasible = False
@@ -113,11 +142,6 @@ def make_host_sources(recipes, raw, resources, surfaces):
                     imports += sub[0] * i["amount"] / (BARREL if i.get("type") == "fluid" else 1.0)
                     raw_cost += i["amount"] * sub[1]
                 if feasible:
-                    main = r["results"][0]
-                    amount = main.get("amount")
-                    if amount is None:
-                        amount = (main.get("amount_min", 1) + main.get("amount_max", 1)) / 2
-                    made = max(amount * main.get("probability", 1.0), 1e-9)
                     scored.append((imports / made, r["name"] != name, raw_cost / made, r))
             can_import = name in BARRELABLE if is_fluid else True
             if name in anywhere and can_import:   # mined or pumped on another planet: bringing it in is an option too
@@ -199,22 +223,25 @@ def make_supply(recipes, raw, machines=None, raw_cost=None, surfaces=None):
             if not is_fluid and host is None:
                 acc["imports"][name] = acc["imports"].get(name, 0.0) + rate
             return
+        net = net_recipe(r, name)
+        if net is None:
+            return
+        made, ingredients = net
+        if r.get("synthetic"):   # spoiling: no machine, the ingredient just waits
+            for i in ingredients:
+                expand(i["name"], i["amount"] * rate / made, i.get("type") == "fluid", acc, host)
+            return
         machine = qt.pick_machine(r["categories"], machines)
         if machine is None:
             acc["imports"][name] = acc["imports"].get(name, 0.0) + rate
             return
-        main = r["results"][0]
-        amount = main.get("amount")
-        if amount is None:
-            amount = (main.get("amount_min", 1) + main.get("amount_max", 1)) / 2
-        per_craft = max(amount * main.get("probability", 1.0), 1e-9) * (1 + machine["base_prod"])
-        crafts = rate / per_craft
+        crafts = rate / (made * (1 + machine["base_prod"]))
         count = crafts * (r.get("energy_required") or 0.5) / machine["speed"]
         h, v = qt.SIZE_CATEGORIES.get(machine["name"], (3, 6))
         _add(acc, dict(kind="recipe", name=r["name"], machine=machine["name"], per_s=crafts, machines=count,
                        power_w=count * machine["energy"] * (1 if machine["electric"] else qt.BURNER_SPOILAGE_FACTOR),
                        tiles=count * h * v))
-        for i in r.get("ingredients", []):
+        for i in ingredients:
             expand(i["name"], i["amount"] * crafts, i.get("type") == "fluid", acc, host)
 
     def _add(acc, st):

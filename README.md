@@ -164,8 +164,9 @@ For every candidate it also reports:
   extraction loop looks cheaper than it is: it still has to make the normal target item.
   Each row's `supply` field lists the machines per stage. The chain follows the row's surface:
   recipes the surface forbids are out, only what its planet mines or pumps (resources, tile
-  fluids: water, lava, heavy oil, ammoniacal solution; Gleba's bacteria and what they spoil
-  into) is there, and the recipe with the fewest imports wins, then the item's own recipe, then
+  fluids: water, lava, heavy oil, ammoniacal solution; what an item spoils into counts as made from it:
+  Gleba's iron and copper ore come from bacteria, made by the iron-bacteria recipe or cultivated)
+  is there, and the recipe with the fewest imports wins, then the item's own recipe, then
   the fewest raw items. So plastic is `plastic-bar` in a cryogenic plant on Nauvis, Vulcanus
   (coal liquefaction), Fulgora and Aquilo (coal brought in), and `bioplastic` in a biochamber on
   Gleba; iron plates on Vulcanus come from casting lava. Barrelable fluids can be imported,
