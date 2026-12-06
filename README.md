@@ -131,6 +131,13 @@ different questions:
   recycling the item returns its own ingredients (not itself, which would be a dead-end
   single-roll decay loop — checked automatically from the data). The item itself is the
   thing you want to keep, so once it reaches legendary it's *not* recycled further.
+- **"self" loop with a detour** — some items have a second recipe that takes the item as its
+  *only* ingredient, makes the same count back 1:1, and recycles into exactly what the item
+  itself recycles into: hazard concrete (concrete → hazard concrete). Putting it between the
+  crafter and the recycler adds one more quality roll without the recycler's 75% loss, so
+  everything below legendary goes through the detour crafters (quality modules only) before
+  being recycled; legendary items come straight out of the first crafter and are kept.
+  Found generically by `find_detour` (concrete 15.2 → 6.2 crafts per legendary item).
 - **"ingredient" loop** — find a recipe that consumes the item directly (e.g.
   turbo-underground-belt consumes tungsten-plate), and recycle *that*, even at legendary
   tier, specifically to extract the legendary ingredient back out.
