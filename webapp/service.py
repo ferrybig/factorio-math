@@ -3,7 +3,7 @@ Model layer for the web UI: loads the game dumps once, runs quality_tool.analyze
 caches the results (in memory, plus a JSON file per item/options under .cache/ so the
 cache survives restarts).
 
-The disk cache key includes a hash of quality_tool.py and supply.py and the size/mtime of the data
+The disk cache key includes a hash of quality_tool.py , supply.py and network.py and the size/mtime of the data
 dumps, so changing the math or refreshing the dumps invalidates old entries by itself.
 """
 import hashlib
@@ -125,7 +125,7 @@ class AnalysisService:
         self._key_locks = {}
         self._key_locks_lock = threading.Lock()
         code = hashlib.sha256()
-        for path in (qt.__file__, os.path.join(qt.HERE, "supply.py")):
+        for path in (qt.__file__, os.path.join(qt.HERE, "supply.py"), os.path.join(qt.HERE, "network.py")):
             with open(path, "rb") as f:
                 code.update(f.read())
         code_hash = code.hexdigest()[:16]
@@ -147,6 +147,8 @@ class AnalysisService:
                 self._loaded.supply = supply.make_supply(recipes, raw, machines, raw_cost)
                 gone = self._unobtainable(recipes, raw)
                 self._loaded.items = [i for i in self._loaded.items if i not in gone]
+                # no loop through a loader or infinity chest either
+                self._loaded.loop_recipes = [r for r in recipes if r["name"] not in gone]
             return self._loaded
 
     @staticmethod
@@ -267,7 +269,7 @@ class AnalysisService:
     def _compute(self, item, options):
         d = self._data()
         chain = options["intermediates"] == "on"
-        rows = qt.analyze(item, d.recipes, d.machines, d.recycler, to_tool_args(options), d.surfaces, d.raw_cost,
-                          d.supply if chain else None, chain)
+        rows = qt.analyze(item, d.loop_recipes, d.machines, d.recycler, to_tool_args(options), d.surfaces, d.raw_cost,
+                          d.supply if chain else None, chain, True)
         # round-trip through JSON so the in-memory copy matches what the disk cache returns
         return json.loads(json.dumps(dict(item=item, options=options, rows=rows), default=_json_default))

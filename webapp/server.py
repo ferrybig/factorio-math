@@ -57,6 +57,10 @@ def icon_subset(rows, item):
     for r in rows:
         names.update([r["name"], r["machine"]])
         names.update(n for n in (r.get("detour"), r["per_unit"].get("detour_machine")) if n)
+        for st in r["per_unit"].get("stages", []):
+            names.update([st["machine"], st["recipe"].removesuffix("-recycling") if st["kind"] == "recycle" else st["recipe"]])
+        names.update(r["per_unit"].get("recipes", []))
+        names.update(i for i in r["per_unit"].get("items", {}))
         names.update(x["name"] for x in r["per_unit"]["inputs"] + r["per_unit"]["outputs"])
         for st in (r.get("supply") or {}).get("stages", []):
             names.update([st["name"], st["machine"]])

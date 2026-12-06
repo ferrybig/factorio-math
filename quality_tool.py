@@ -1014,8 +1014,15 @@ DEFAULT_OPTIONS = dict(
 )
 
 
+# The four bars of the ranking (lower is better): resources, area, power, quality modules.
+BARS = dict(input=lambda r: r["raw_input"],
+            area=lambda r: (r["per_unit"]["size"] + (r.get("supply") or {"size": 0.0})["size"]) * r["size_penalty"],
+            power=lambda r: r["per_unit"]["power_w"] + (r.get("supply") or {"power_w": 0.0})["power_w"],
+            quality_modules=lambda r: r["per_unit"]["quality_modules"])
+
+
 def analyze(item, recipes, machines, recycler, args, surfaces=None, raw_cost=None, supply=None,
-            include_supply=False):
+            include_supply=False, mixes=False):
     """Every viable loop for `item`, best score first (an empty list if there's none).
     args needs the DEFAULT_OPTIONS fields. Each row is a plain dict; row["per_unit"] holds
     machine/module/power/flow numbers per 1 legendary item/s. surfaces (build_surface_index)
@@ -1026,7 +1033,7 @@ def analyze(item, recipes, machines, recycler, args, surfaces=None, raw_cost=Non
     supply (supply.make_supply) adds row["supply"], the machines that produce the normal-quality
     inputs from mined resources; with include_supply their area and power also count in the
     row's size and power_w (so in the score), making loops that eat different intermediates
-    comparable on the whole chain."""
+    comparable on the whole chain. mixes adds the best mixed route(s) of network.network_rows."""
     raw_cost = raw_cost or make_raw_cost(recipes)
     q_rec = recycler["slots"] * args.quality_effect
 
@@ -1050,39 +1057,63 @@ def analyze(item, recipes, machines, recycler, args, surfaces=None, raw_cost=Non
     if not results:
         return []
 
-    for r in results:
-        for i in r["per_unit"]["inputs"]:
-            i["raw"] = i["rate"] * raw_cost(i["name"], i["type"] == "fluid")   # raw items this input stands for
-        r["raw_input"] = sum(i["raw"] for i in r["per_unit"]["inputs"])
+    def annotate(r):
+        if "raw_input" not in r:
+            for i in r["per_unit"]["inputs"]:
+                i["raw"] = i["rate"] * raw_cost(i["name"], i["type"] == "fluid")   # raw items this input stands for
+            r["raw_input"] = sum(i["raw"] for i in r["per_unit"]["inputs"])
         if supply is not None:
-            r["supply"] = supply.scale(r["per_unit"]["inputs"])
+            r["supply"] = supply.scale([i for i in r["per_unit"]["inputs"] if i["type"] == "item"])
             if include_supply:
                 r["size"] += r["supply"]["size"] * SCORE_RATE
                 r["power_w"] += r["supply"]["power_w"] * SCORE_RATE
-    best_ratio = min(r["raw_input"] for r in results if r["raw_input"] > 0) if any(r["raw_input"] > 0 for r in results) else 1.0
-    for r in results:
-        r["effective_size"] = r["size"] * r["size_penalty"]
-        r["score"] = (args.w_ratio * (r["raw_input"] / best_ratio)
-                      + args.w_modules * r["modules_needed"]
-                      + args.w_complexity * (r["complexity"] ** args.complexity_exponent)
-                      + args.w_space * r["effective_size"]
-                      + args.w_power * r["power_w"] / 1e6)
-    results.sort(key=lambda r: r["score"])
 
-    min_modules = min(r["modules_needed"] for r in results)
-    min_size = min(r["effective_size"] for r in results)
+    def rank(results):
+        best_ratio = min(r["raw_input"] for r in results if r["raw_input"] > 0) if any(r["raw_input"] > 0 for r in results) else 1.0
+        for r in results:
+            r["effective_size"] = r["size"] * r["size_penalty"]
+            r["score"] = (args.w_ratio * (r["raw_input"] / best_ratio)
+                          + args.w_modules * r["modules_needed"]
+                          + args.w_complexity * (r["complexity"] ** args.complexity_exponent)
+                          + args.w_space * r["effective_size"]
+                          + args.w_power * r["power_w"] / 1e6)
+        results.sort(key=lambda r: r["score"])
+        min_modules = min(r["modules_needed"] for r in results)
+        min_size = min(r["effective_size"] for r in results)
+        for r in results:
+            tags = []
+            if r is results[0]:
+                tags.append("BEST SCORE")
+            if r["raw_input"] == best_ratio:
+                tags.append("BEST RESOURCE")
+            if r["modules_needed"] == min_modules:
+                tags.append("FEWEST MODULES")
+            if r["effective_size"] == min_size:
+                tags.append("SMALLEST")
+            r["tags"] = tags
+            r["vs_best"] = r["raw_input"] / best_ratio
+
     for r in results:
-        tags = []
-        if r is results[0]:
-            tags.append("BEST SCORE")
-        if r["raw_input"] == best_ratio:
-            tags.append("BEST RESOURCE")
-        if r["modules_needed"] == min_modules:
-            tags.append("FEWEST MODULES")
-        if r["effective_size"] == min_size:
-            tags.append("SMALLEST")
-        r["tags"] = tags
-        r["vs_best"] = r["raw_input"] / best_ratio
+        annotate(r)
+    rank(results)
+    if mixes:
+        import network   # lazy: network imports this module
+        extra = network.network_rows(item, results, recipes, machines, recycler, args, raw_cost, surfaces,
+                                     supply, include_supply)
+        for r in extra:
+            annotate(r)
+        # keep a mixed route only if it wins a bar by a margin (the other rows already cover the
+        # rest) and no other row is at least as good on all four bars
+        floor = {k: min(f(r) for r in results) for k, f in BARS.items()}
+        pool = results + [r for r in extra if any(f(r) < 0.97 * floor[k] for k, f in BARS.items())]
+        vals = {id(r): [f(r) for f in BARS.values()] for r in pool}
+
+        def beaten(r):
+            a = vals[id(r)]
+            return any(o is not r and all(y <= x * (1 + 1e-9) for x, y in zip(a, vals[id(o)]))
+                       and any(y < x * (1 - 1e-9) for x, y in zip(a, vals[id(o)])) for o in pool)
+        results.extend(r for r in pool[len(results):] if not beaten(r))
+        rank(results)
     return results
 
 

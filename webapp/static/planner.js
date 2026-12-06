@@ -173,6 +173,7 @@
   function render() {
     const row = data.rows[pick];
     const pu = row.per_unit;
+    if (pu.kind === "network") return renderNetwork(row, pu);
     const perMin = perEl.value === "min";
     const unit = perMin ? "/min" : "/s";
     const perSec = Math.max(0, parseFloat(rateEl.value) || 0) / (perMin ? 60 : 1);
@@ -254,6 +255,201 @@
       `${model.n ? ` and ${model.n} ${beq} beacons in range (${slots} ${mq} speed modules each)` : ""}; ` +
       `${bq} buildings run ${data.tierMultiplier[bq]}× faster than normal ones. ` +
       `Power and area are estimates; input and output rates are exact for this model.`;
+  }
+
+
+  // ---------- mixed routes (network.py) ----------
+  // A mix has no fixed loop shape: stages (a recipe in one module setup at one input quality)
+  // plus the edges between stage groups, so it gets its own cards, tables and flowchart.
+  function renderNetwork(row, pu) {
+    const perMin = perEl.value === "min";
+    const unit = perMin ? "/min" : "/s";
+    const perSec = Math.max(0, parseFloat(rateEl.value) || 0) / (perMin ? 60 : 1);
+    const flow = perSec * (perMin ? 60 : 1);
+    const bq = bqEl.value, mq = data.moduleTier;
+    const k = perSec / data.tierMultiplier[bq];
+    const tiers = data.tiers, top = tiers.length - 1;
+    beaconControls.style.display = "none";
+
+    const crafts = pu.stages.filter((s) => s.kind === "craft");
+    const recycles = pu.stages.filter((s) => s.kind === "recycle");
+    // crafters round up per recipe, setup and quality (each is its own building line); recyclers once
+    const nCrafters = sum(crafts.map((s) => whole(s.machines * k)));
+    const nRecyclers = whole(sum(recycles.map((s) => s.machines * k)));
+    const qualityModules = sum(crafts.map((s) => whole(s.machines * k) * s.n_qual)) + nRecyclers * row.recycler_slots;
+    const prodModules = sum(crafts.map((s) => whole(s.machines * k) * s.n_prod));
+    const [power, powerUnit] = fmtPower(pu.power_w * k);
+    const sup = row.supply;
+    const [supPower, supPowerUnit] = sup ? fmtPower(sup.power_w * k) : ["", ""];
+
+    document.getElementById("plan-title").innerHTML =
+      `Build plan: <span class="q-legendary">${pu.recipes.map(display).join(" + ")}</span> mixed route`;
+    let cards = card("Crafting machines", fmt(nCrafters), `${crafts.length} recipe × setup × quality lines`, iconHtml(row.machine, 24, bq));
+    cards += card("Recyclers", fmt(nRecyclers), `one shared area · exact ${fmt(sum(recycles.map((s) => s.machines * k)))}`, iconHtml("recycler", 24, bq));
+    cards += card("Quality modules", fmt(qualityModules), "set per machine line, see the table", iconHtml("quality-module-3", 24, mq));
+    if (prodModules) cards += card("Productivity modules", fmt(prodModules), "set per machine line", iconHtml("productivity-module-3", 24, mq));
+    if (sup) {
+      cards += card("Input machines", fmt(sum(sup.stages.map((s) => whole(s.machines * k)))),
+        `${sup.stages.length} stages from mined resources · ${supPower} ${supPowerUnit}`);
+    }
+    cards += card("Power", `${power} ${powerUnit}`, "at full load, incl. the beacons of all-productivity lines");
+    cards += card("Area", `~${fmt((pu.size + (sup ? sup.size : 0)) * row.size_penalty * k)}`,
+      `tiles · ${row.host}${sup ? ` · incl. ~${fmt(sup.size * row.size_penalty * k)} for the inputs` : ""}`);
+    document.getElementById("plan-summary").innerHTML = cards;
+
+    renderSupply(row, k, bq);
+    renderNetworkBelts(pu, perSec, flow, unit);
+    renderNetworkTable(pu, k, unit);
+    renderNetworkFlow(row, pu, k, flow, unit);
+    document.getElementById("plan-note").textContent =
+      `Mixed route: the cheapest mix of ${pu.recipes.map(display).join(", ")} (and recycling) found by a linear program over ` +
+      `every module setup and quality, optimised for ${row.goal === "resource" ? "the fewest raw items" : "the ranking score"}. ` +
+      `Beacons: every all-productivity line gets the same number in range as the other loops assume on ${row.host} (fixed here). ` +
+      `Crafter lines round up per recipe, setup and quality; recyclers round up once, as one shared area. ` +
+      `${bq} buildings run ${data.tierMultiplier[bq]}× faster than normal ones. Power and area are estimates; flows are exact for this model.`;
+  }
+
+  // what each item needs on belts: everything that goes into machines, by quality
+  function renderNetworkBelts(pu, perSec, flow, unit) {
+    const tiers = data.tiers, top = tiers.length - 1;
+    const beltRate = parseFloat(beltEl.value);
+    const lines = [];
+    for (const [name, groups] of Object.entries(pu.items)) {
+      const used = tiers.map((_, t) => sum(Object.values(groups.used).map((v) => v[t])));
+      if (sum(used) > 1e-9) lines.push([`${iconHtml(name, 16)}${display(name)} <span class="exact">into machines</span>`, used,
+        pu.inputs.some((i) => i.name === name && i.type === "fluid")]);
+    }
+    for (const inp of pu.inputs.filter((i) => i.type === "fluid")) {
+      lines.push([`${iconHtml(inp.name, 16)}${display(inp.name)} <span class="exact">in</span>`, tiers.map((_, t) => (t === 0 ? inp.rate : 0)), true]);
+    }
+    lines.push([`${iconHtml(data.item, 16)}${display(data.item)} <span class="exact">out</span>`, tiers.map((_, t) => (t === top ? 1 : 0))]);
+    const cell = (v) => `<td>${v > 1e-12 ? fmt(v * flow) : '<span class="zero">–</span>'}</td>`;
+    let html = `<thead><tr><th>Flow (${unit.slice(1)})</th>` +
+      tiers.map((t) => `<th class="q-${t}">${iconHtml(`quality-${t}`, 16)}</th>`).join("") +
+      `<th>Total${unit}</th><th>Belts</th></tr></thead><tbody>`;
+    for (const [label, values, fluid] of lines) {
+      const total = sum(values), belts = total * perSec / beltRate;
+      html += `<tr><td class="flow">${label}</td>${values.map(cell).join("")}<td>${fmt(total * flow)}</td>` +
+        `<td>${fluid ? '<span class="exact">pipe</span>' : `<span class="belts">${whole(belts)}</span><span class="exact">${fmt(belts)}</span>`}</td></tr>`;
+    }
+    document.getElementById("plan-belts").innerHTML = html + "</tbody>";
+  }
+
+  // machines per stage group: one row per recipe (recyclers last), tiers across, with each
+  // quality's module setup, since a mix may craft the low tiers differently from the top one
+  function renderNetworkTable(pu, k, unit) {
+    const tiers = data.tiers;
+    const groups = new Map();
+    for (const s of pu.stages) {
+      const id = s.kind === "recycle" ? `${s.recipe}-recycling` : s.recipe;
+      if (!groups.has(id)) groups.set(id, { id, machine: s.machine, kind: s.kind, byTier: tiers.map(() => null) });
+      groups.get(id).byTier[s.tier] = s;
+    }
+    const ordered = [...groups.values()].sort((a, b) => (a.kind === "recycle") - (b.kind === "recycle"));
+    let html = `<thead><tr><th>Stage</th>${tiers.map((t) => `<th class="q-${t}">${iconHtml(`quality-${t}`, 16)}</th>`).join("")}<th>Machines</th></tr></thead><tbody>`;
+    for (const g of ordered) {
+      const cells = g.byTier.map((s) => {
+        if (!s) return '<td><span class="zero">–</span></td>';
+        const setup = s.kind === "recycle" ? "" : `<span class="exact">${s.n_qual}Q${s.n_prod ? ` ${s.n_prod}P` : ""}</span>`;
+        return `<td>${g.kind === "recycle" ? fmt(s.machines * k) : whole(s.machines * k)} ${setup}<br><span class="exact">${fmt(s.crafts * k)}/s</span></td>`;
+      });
+      const total = g.kind === "recycle" ? whole(sum(g.byTier.filter(Boolean).map((s) => s.machines * k)))
+        : sum(g.byTier.filter(Boolean).map((s) => whole(s.machines * k)));
+      html += `<tr><td class="flow">${iconHtml(g.machine, 16, bqEl.value)} ${display(g.id)}</td>${cells.join("")}<td>${fmt(total)}</td></tr>`;
+    }
+    document.getElementById("plan-tiers").innerHTML = html + "</tbody>";
+  }
+
+  // one box per stage group, laid out in layers by what feeds what; recycler returns curve back underneath
+  function renderNetworkFlow(row, pu, k, flow, unit) {
+    const svg = document.getElementById("plan-flow");
+    svg.replaceChildren();
+    svg.append(arrowDefs());
+    const tiers = data.tiers, top = tiers.length - 1, bq = bqEl.value;
+    const groups = new Map();
+    for (const s of pu.stages) {
+      const id = s.kind === "recycle" ? `${s.recipe}-recycling` : s.recipe;
+      if (!groups.has(id)) groups.set(id, { id, machine: s.machine, kind: s.kind, count: 0, exact: 0, setups: new Map() });
+      const g = groups.get(id);
+      g.count += s.kind === "recycle" ? 0 : whole(s.machines * k);
+      g.exact += s.machines * k;
+      if (s.kind === "craft") g.setups.set(`${s.n_qual}Q${s.n_prod}P`, (g.setups.get(`${s.n_qual}Q${s.n_prod}P`) || []).concat(["N", "U", "R", "E", "L"][s.tier]));
+    }
+    for (const g of groups.values()) if (g.kind === "recycle") g.count = whole(g.exact);
+    // the legendary output leaves from whichever stages make more of it than they use
+    const edges = pu.edges.map((e) => ({ ...e }));
+    for (const [g, v] of Object.entries(pu.items[data.item]?.made || {})) {
+      const surplus = v[top] - ((pu.items[data.item].used[g] || [])[top] || 0);
+      if (g !== "buy" && surplus > 1e-9) edges.push({ source: g, target: "out", item: data.item, rate: surplus, tiers: tiers.map((_, t) => (t === top ? surplus : 0)) });
+    }
+    const ids = ["buy", ...groups.keys(), "out"];
+    const layer = Object.fromEntries(ids.map((i) => [i, 0]));
+    const isRec = (id) => groups.get(id)?.kind === "recycle";
+    for (let n = 0; n < ids.length; n++) {
+      for (const e of edges) if (!isRec(e.source) && e.target !== "buy" && layer[e.target] < layer[e.source] + 1 && layer[e.source] < ids.length) layer[e.target] = layer[e.source] + 1;
+    }
+    const maxLayer = Math.max(...ids.filter((i) => i !== "out").map((i) => layer[i]));
+    for (const id of groups.keys()) if (isRec(id)) layer[id] = Math.max(layer[id], maxLayer);
+    const lastLayer = Math.max(...ids.filter((i) => i !== "out").map((i) => layer[i])) + 1;
+    layer.out = lastLayer;
+    const boxW = 170, boxH = 74, gapX = 70, gapY = 22, x0 = 20;
+    const byLayer = [];
+    ids.forEach((id) => (byLayer[layer[id]] = byLayer[layer[id]] || []).push(id));
+    const pos = {};
+    let H = 0;
+    byLayer.forEach((col, li) => {
+      col.forEach((id, i) => { pos[id] = { x: x0 + li * (boxW + gapX), y: 20 + i * (boxH + gapY), h: id === "buy" ? 28 + Math.max(1, pu.inputs.length) * 20 : boxH }; });
+      H = Math.max(H, 20 + col.reduce((a, id) => a + pos[id].h + gapY, 0));
+    });
+    const W = x0 * 2 + byLayer.length * (boxW + gapX) - gapX;
+    const under = H + 30;
+    const maxRate = Math.max(...edges.map((e) => e.rate), 1e-9);
+    const edgeLayer = el("g", {});
+    svg.append(edgeLayer);
+
+    for (const [id, p] of Object.entries(pos)) {
+      if (id === "buy") {
+        listBox(svg, p.x, p.y, boxW + 20, "Bought, normal quality", pu.inputs.map((i) => ({
+          rate: fmt(i.rate * flow), name: i.name, color: i.type === "fluid" ? "#7fc4ff" : "#e8e8e8", note: i.type === "fluid" ? "fluid" : "" })));
+        p.w = boxW + 20;
+      } else if (id === "out") {
+        listBox(svg, p.x, p.y, boxW, "Legendary output", [{ rate: fmt(flow), name: data.item, color: TIER_COLORS.legendary }]);
+        pos[id].h = 68;
+      } else {
+        const g = groups.get(id);
+        const grp = el("g", {});
+        const color = g.kind === "recycle" ? "#9c9a96" : TIER_COLORS.legendary;
+        grp.append(el("rect", { x: p.x, y: p.y, width: boxW, height: boxH, fill: "#242324", stroke: color, "stroke-width": 2 }));
+        icon(grp, g.kind === "recycle" ? g.id.replace(/-recycling$/, "") : g.id, p.x + 6, p.y + 6, 24);
+        text(grp, p.x + 36, p.y + 22, clip(display(g.kind === "recycle" ? g.id.replace(/-recycling$/, "") : g.id), 17), { "font-size": 13, "font-weight": 700 });
+        const hasIcon = icon(grp, g.machine, p.x + 6, p.y + 36, 28, bq);
+        text(grp, p.x + (hasIcon ? 40 : 8), p.y + 56, `${fmt(g.count)} ×`, { "font-size": 18, "font-weight": 700, fill: "#fff" });
+        const setups = [...g.setups.entries()].map(([s, ts]) => `${s.replace(/0P$/, "")} ${ts.join("")}`).join(" · ");
+        text(grp, p.x + boxW - 6, p.y + 54, g.kind === "recycle" ? "recyclers" : setups, { "text-anchor": "end", "font-size": 10, fill: "#d6d3ce" });
+        text(grp, p.x + boxW - 6, p.y + 68, `exact ${fmt(g.exact)}`, { "text-anchor": "end", "font-size": 10, fill: "#9c9a96" });
+        svg.append(grp);
+        p.w = boxW;
+      }
+    }
+    // edges: right side of the source to the left side of the target; loops back under everything
+    let backN = 0;
+    for (const e of edges) {
+      const a = pos[e.source], b = pos[e.target];
+      if (!a || !b) continue;
+      const sx = a.x + (a.w || boxW), sy = a.y + Math.min(a.h, boxH) / 2, tx = b.x, ty = b.y + Math.min(b.h, boxH) / 2;
+      const w = 1 + 5 * Math.sqrt(e.rate / maxRate);
+      const back = tx <= sx - 1;
+      const yy = under + 8 * backN;
+      const d = back ? `M${sx},${sy} C${sx + 60},${yy} ${tx - 60},${yy} ${tx},${ty}` : `M${sx},${sy} C${sx + 45},${sy} ${tx - 45},${ty} ${tx},${ty}`;
+      if (back) backN++;
+      const tip = `${display(e.item)}: ${fmt(e.rate * flow)}${unit} (` + e.tiers.map((v, t) => (v > 1e-9 ? `${tiers[t]} ${fmt(v * flow)}` : "")).filter(Boolean).join(", ") + ")";
+      // colour by the highest quality that carries most of the flow
+      const main = e.tiers.indexOf(Math.max(...e.tiers));
+      edge(edgeLayer, d, TIER_COLORS[tiers[main]], w, tip, false);
+      const mx = (sx + tx) / 2, my = back ? (sy + 6 * yy + ty) / 8 : (sy + ty) / 2;   // the curve's midpoint
+      icon(svg, e.item, mx - 8, my - 8, 16);
+    }
+    svg.setAttribute("viewBox", `0 0 ${Math.max(W, 760)} ${under + 8 * backN + 20}`);
   }
 
   // The machines that make the normal-quality inputs from mined resources (supply.py), one row

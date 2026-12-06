@@ -163,14 +163,19 @@ For every candidate it also reports:
   the row. Without it only the loop itself (crafters, recyclers, beacons) is counted, so an
   extraction loop looks cheaper than it is: it still has to make the normal target item.
   Each row's `supply` field lists the machines per stage.
-- **Network LP** (`network.py`, not in the site yet) — instead of one fixed loop shape it takes
-  any set of recipes (`python3 network.py iron-plate pipe casting-pipe-to-ground`) and finds
-  the cheapest mix in raw items for 1 legendary item/s: every recipe in every module split at
-  every quality tier, recyclers for every item, normal-quality items bought at their raw cost.
+- **Mixed routes** (`network.py`) — instead of one fixed loop shape the LP takes any set of
+  recipes (`python3 network.py iron-plate pipe casting-pipe-to-ground`) and finds the cheapest
+  mix in raw items for 1 legendary item/s: every recipe in every module split at every quality
+  tier, recyclers for every item, normal-quality items bought at their raw cost.
   `python3 test_network.py` checks that it reproduces the tool's loops exactly (iron chest,
-  concrete with and without the hazard detour...); it can only be cheaper, e.g. quantum
-  processor uses productivity-heavy crafters at the top tier and 1 quality + 4 productivity
-  below it (6% fewer resources than one split for every tier).
+  concrete with and without the hazard detour...). `analyze(..., mixes=True)` (the site) adds
+  **mixed route** rows: around each of the best loops it adds the recipes that make the same
+  items another way (casting a pipe-to-ground instead of assembling it, concrete from molten
+  iron), the target's own other recipes and one-step ingredients (a pipe from the target's
+  plates), then solves twice, for the ranking score and for the fewest raw items, per host.
+  A mix is shown only when it wins a bar by 3% and no other row is as good on all four bars.
+  Because the LP picks the setup per quality, it can also beat a single loop on its own: quantum
+  processor uses 5 productivity modules at the top tier and 1 quality + 4 productivity below it.
 - **mods@60/s** / **tiles@60/s** — real machine/module/space cost at a 60-items/s target
   output rate, accounting for actual craft times (so a slow recipe like artillery-shell
   correctly needs far more machines than a fast one like turbo-transport-belt, which a
