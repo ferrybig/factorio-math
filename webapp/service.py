@@ -23,11 +23,12 @@ SPEED_MODULE_3 = 0.50      # speed bonus per normal speed-module-3 (in beacons)
 
 DEFAULT_MODULE_TIER = "legendary"
 # Productivity research settings. Only two cases matter: none (a new player) and "late
-# game", where research takes every capped recipe to the +300% cap even with 0
-# productivity modules. 300% gets every recipe there (the exact need varies by machine,
-# e.g. plastic in a cryogenic plant only needs +100%). Scrap recycling is uncapped, but it
-# feeds only scrap loops and scales them all equally, so it doesn't change the ranking.
-RESEARCH_LEVELS = {"late": dict(percent=300.0, label="Uses late game research boosts"),
+# game", where research gives every capped recipe +200% even with 0 productivity modules
+# (level 20 of each infinite research: +10% per level, level L costs 1000 x 1.5^L, so the
+# +300% game cap would need level 30, ~57x as expensive and out of reach in practice).
+# Scrap recycling is uncapped, but it feeds only scrap loops and scales them all equally,
+# so it doesn't change the ranking.
+RESEARCH_LEVELS = {"late": dict(percent=200.0, label="Uses late game research boosts"),
                    "none": dict(percent=0.0, label="No productivity research")}
 DEFAULT_RESEARCH = "late"
 DEFAULT_OPTIONS = dict(modules=DEFAULT_MODULE_TIER, research=DEFAULT_RESEARCH)

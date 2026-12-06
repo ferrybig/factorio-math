@@ -991,7 +991,7 @@ you vote on proposed solutions and fitting the weights to match.
 
 # Shared by the CLI flags and the web UI, so both rank things the same way by default.
 DEFAULT_OPTIONS = dict(
-    quality_effect=0.0625, prod_effect=0.25, speed_effect=1.25, research=300.0, scrap_research=300.0,
+    quality_effect=0.0625, prod_effect=0.25, speed_effect=1.25, research=200.0, scrap_research=200.0,
     w_ratio=1.0, w_modules=0.0005, w_complexity=0.1, complexity_exponent=2.0,
     w_power=0.0, w_space=0.0002,
 )
