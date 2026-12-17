@@ -40,7 +40,7 @@ the dumps are refreshed.
 Run the game binary of the install you play (Steam: `~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Factorio`)
 from its own folder, with Space Age enabled in `mod-list.json`:
 
-```
+```sh
 ./bin/x64/factorio --dump-data        # writes <write-data>/script-output/data-raw-dump.json (~/.factorio/ for Steam)
 cp ~/.factorio/script-output/data-raw-dump.json data-raw-dump.json
 python3 -c "import json; json.dump(list(json.load(open('data-raw-dump.json'))['recipe'].values()), open('recipes_list.json','w'), indent=2)"
@@ -51,7 +51,7 @@ list. The web cache invalidates itself when the dumps change.
 
 ## Web UI
 
-```
+```sh
 pip install -r requirements.txt   # numpy + jinja2, if you don't have them already
 python3 -m webapp                 # http://127.0.0.1:8000/  (--host / --port to change)
 ```
@@ -71,7 +71,7 @@ query string, so links can be shared.
 
 ### Static site and deployment
 
-```
+```sh
 python3 -m webapp.build           # every page as plain files in dist/ (~3100 pages, a few seconds)
 ```
 
@@ -103,7 +103,7 @@ power, quality modules), so they're never the right choice.
 
 ## Usage
 
-```
+```sh
 python3 quality_tool.py tungsten-plate
 python3 quality_tool.py quantum-processor
 python3 quality_tool.py holmium-plate --prod-effect 0.10   # model non-legendary productivity modules
@@ -111,6 +111,7 @@ python3 quality_tool.py <item> --research 200 --scrap-research 200
 ```
 
 Key CLI flags (all have in-code docstrings/comments explaining the reasoning):
+
 - `--quality-effect` / `--prod-effect` — per-module bonus, default legendary tier
   (6.25% quality, 25% productivity).
 - `--research` / `--scrap-research` — late-game infinite-research productivity bonus for
@@ -148,6 +149,7 @@ everything that consumes it — railgun, fusion-reactor, etc — does not, so th
 wins by a wide margin there).
 
 For every candidate it also reports:
+
 - **raw/leg** — raw items (ores, stone, coal... fluids from the ground count as nothing)
   behind every normal-quality input the loop consumes, per legendary output. An extraction
   loop pays for the target item *and* the other ingredients its recipe needs (a steam

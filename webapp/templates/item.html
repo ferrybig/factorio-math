@@ -163,4 +163,4 @@ With the inputs' production counted (their productivity and surface included): {
 
 <script id="loop-data" type="application/json">{{ {"item": item, "rows": rows, "tiers": tiers, "tierMultiplier": tier_multiplier, "moduleTier": options.modules, "model": model, "icons": icon_data}|tojson }}</script>
 {% endblock %}
-{% block scripts %}<script src="{{ static_url('planner.js') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ static_url('planner.js') }}" type="module"></script>{% endblock %}
